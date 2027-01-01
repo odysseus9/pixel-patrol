@@ -5,7 +5,7 @@ body {
   overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
 }
 canvas {
-  width: min(100vw, calc((100vh - 48px) * 16 / 9)); aspect-ratio: 16 / 9;
+  width: min(100vw, calc((100vh - 48px) * 16 / 10)); aspect-ratio: 16 / 10;
   image-rendering: pixelated;
 }
 p { margin: 12px 0 0; }
