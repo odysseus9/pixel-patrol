@@ -13,6 +13,7 @@ Drive a lone armored scout vehicle through a burned-out city at sunset. Jump the
 | Jump | Space, W or Up | Tap the left half |
 | Machine gun: ground and air | X or Right (hold) | Hold the lower right |
 | Missile: air only | Z | Tap the upper right |
+| End a radio call | C | |
 | Pause | P | |
 | Mute | M | |
 
@@ -23,8 +24,24 @@ Drive a lone armored scout vehicle through a burned-out city at sunset. Jump the
 - A red beam means the gunship is about to shoot. Jump as the burst arrives.
 - Small scorpions can be jumped or shot. Giants can only be shot.
 
+## Supply drops
+
+| Drop | What it does |
+| --- | --- |
+| Multiplier | Adds one to your score multiplier, up to X5, for 14 seconds |
+| Data cache | 250 points, times your multiplier |
+| Force field | Absorbs one hit |
+| Active camo | 9 seconds: gunships can't aim at you and scorpions ignore you. Holes and wrecks still hurt |
+| Invincible | 7 seconds: nothing hurts you, and you ram through anything on the road |
+| Attack drone | 20 seconds: a drone follows overhead and shoots the nearest enemy |
+
 ## Change it
 
 - `game.js` holds the rules. The `SETTINGS` block at the top controls speed, jump power, health, points, and how often gunships attack.
+- `radio.js` holds the radio calls and portraits. The voice recordings are in `audio`.
 - `art.js` draws all the pictures.
 - `index.html` and `style.css` are the page around the game.
+
+## Credits
+
+Radio voices were generated with [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), an open-source voice model, then processed to sound like a radio.

@@ -2,7 +2,7 @@
 // Each picture is painted once onto a hidden canvas at startup, then stamped on screen by game.js.
 "use strict";
 
-const W = 480, H = 270, GROUND = 214;
+const W = 480, H = 300, GROUND = 214;
 
 // ---------- Drawing tools (hard pixel edges, no smoothing) ----------
 function makePic(w, h) {
@@ -499,3 +499,56 @@ const PARTS = {
   tire: part(15, 15, (p) => { p.disc(7, 7, 6, "#1c1b19"); p.disc(7, 7, 3, "#4d5439"); p.box(7, 7, 1, 1, "#a8ab7c"); }),
   plate: part(18, 12, (p) => { p.poly([[2, 9], [4, 2], [15, 3], [13, 10]], "#66704a"); p.box(6, 4, 5, 3, "#3d4a31"); p.line(4, 2, 15, 3, "#98a06c"); }),
 };
+
+// ---------- Battle damage: the scout after one hit, then two ----------
+const SCOUTS = [SCOUT, 1, 2].map((stage) => {
+  if (stage === SCOUT) return SCOUT;
+  const p = makePic(SCOUT.w, SCOUT.h), r = dice(stage * 31);
+  p.c.drawImage(SCOUT.canvas, 0, 0);
+  onTop(p, () => {
+    p.c.globalAlpha = 0.5;
+    for (let i = 0; i < stage * 26; i++) p.box(r() * (stage === 1 ? 34 : 80), 8 + r() * 24, 3 + r() * 7, 1 + r() * 3, "#0d0a0c"); // soot
+    p.c.globalAlpha = 1;
+    for (let i = 0; i < stage * 6; i++) { const x = 6 + r() * 66, y = 17 + r() * 13; p.box(x - 1, y - 1, 3, 3, "#a9a58c"); p.box(x, y, 1, 1, "#0d0a0c"); }
+    p.poly([[9, 17], [17, 16], [19, 22], [13, 25], [8, 22]], "#0d0a0c"); p.box(11, 19, 5, 2, "#ff5a2a"); p.box(12, 19, 2, 1, "#ffe27a"); // blown-open engine bay
+    if (stage === 2) {
+      p.poly([[57, 21], [70, 24], [79, 29], [73, 36], [60, 35], [62, 29]], "#1a1514"); p.line(60, 24, 72, 30, "#8a4a2a"); p.line(64, 23, 62, 34, "#77785f"); p.box(65, 29, 5, 2, "#c4451c"); // crushed nose
+      p.poly([[33, 17], [44, 18], [41, 25], [35, 24]], "#0d0a0c"); p.box(37, 20, 3, 2, "#ff8a2a");
+    }
+  });
+  p.c.clearRect(18, 0, 6, stage === 2 ? 9 : 5); // snapped antennas
+  if (stage === 2) p.c.clearRect(6, 0, 7, 8);
+  return p;
+});
+const SCOUT_GOLD = tinted(SCOUT, "#ffe27a"), SCOUT_GHOST = tinted(SCOUT, "#7ff5e0");
+
+// ---------- Supply drops ----------
+const POWERS = {
+  multiplier: { label: "MULTIPLIER", color: "#ffd75a" },
+  cache: { label: "DATA CACHE", color: "#b6ff3c" },
+  shield: { label: "FORCE FIELD", color: "#4fa8ff" },
+  camo: { label: "ACTIVE CAMO", color: "#7ff5e0" },
+  invincible: { label: "INVINCIBLE", color: "#ff6ad5" },
+  drone: { label: "ATTACK DRONE", color: "#ff9d3c" },
+};
+const DRONE = (() => {
+  const p = makePic(40, 20);
+  p.line(4, 7, 15, 10, "#2a3024", 2); p.line(35, 7, 24, 10, "#2a3024", 2);
+  p.box(3, 4, 3, 4, "#4b573a"); p.box(34, 4, 3, 4, "#4b573a");
+  p.poly([[11, 9], [16, 5], [26, 5], [31, 10], [27, 14], [14, 14]], "#66704a"); p.poly([[14, 12], [29, 12], [27, 14], [14, 14]], "#2f3826"); p.line(16, 5, 26, 5, "#a8ab7c");
+  p.box(20, 14, 3, 3, "#1b1e17"); p.box(22, 15, 9, 2, "#77785f"); p.box(26, 8, 4, 3, "#1b1e17"); p.box(28, 9, 2, 1, "#3ff2ff"); p.box(15, 8, 2, 2, "#ff9d3c");
+  return outlined(p);
+})();
+const DROPS = {};
+for (const kind in POWERS) {
+  const p = makePic(30, 30), c = POWERS[kind].color;
+  p.poly([[8, 2], [22, 2], [28, 8], [28, 22], [22, 28], [8, 28], [2, 22], [2, 8]], c); p.poly([[9, 4], [21, 4], [26, 9], [26, 21], [21, 26], [9, 26], [4, 21], [4, 9]], "#161021");
+  for (const [x, y] of [[4, 8], [24, 8], [4, 19], [24, 19]]) p.box(x - 1, y, 4, 3, "#77785f");
+  if (kind === "multiplier") { p.line(8, 11, 14, 19, c, 2); p.line(14, 11, 8, 19, c, 2); p.box(17, 10, 5, 2, c); p.box(20, 11, 2, 4, c); p.line(20, 15, 17, 18, c, 2); p.box(17, 18, 6, 2, c); }
+  if (kind === "cache") { p.box(9, 9, 12, 12, "#3b5a1a"); p.box(11, 11, 8, 8, c); p.box(13, 13, 4, 4, "#f4ffd8"); for (let i = 0; i < 3; i++) { p.box(10 + i * 4, 6, 1, 3, c); p.box(10 + i * 4, 21, 1, 3, c); } }
+  if (kind === "shield") { p.poly([[8, 8], [15, 6], [22, 8], [21, 17], [15, 24], [9, 17]], c); p.poly([[10, 10], [15, 8], [15, 21], [11, 16]], "#bfe0ff"); }
+  if (kind === "camo") { p.disc(15, 10, 3, c); for (let y = 14; y < 24; y++) p.box(10 + (y % 2), y, 9, 1, y % 3 ? c : "#245a58"); p.box(6, 12, 2, 1, c); p.box(22, 16, 3, 1, c); }
+  if (kind === "invincible") p.poly(Array.from({ length: 10 }, (_, i) => { const a = (i / 10) * Math.PI * 2 - Math.PI / 2, d = i % 2 ? 4 : 9; return [15 + Math.cos(a) * d, 15.5 + Math.sin(a) * d]; }), c);
+  if (kind === "drone") { p.box(9, 13, 12, 5, c); p.box(6, 10, 6, 1, "#ffe9c9"); p.box(18, 10, 6, 1, "#ffe9c9"); p.line(9, 11, 11, 14, c); p.line(21, 11, 19, 14, c); p.box(14, 18, 2, 4, "#ffe9c9"); p.box(12, 15, 2, 1, "#161021"); }
+  DROPS[kind] = outlined(p);
+}

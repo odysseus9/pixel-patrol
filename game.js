@@ -1,5 +1,5 @@
 // Pixel Patrol rules. Sections: settings, font, sound, game rules, drawing, controls, main loop.
-// The pictures themselves are in art.js.
+// The pictures are in art.js. Radio calls and portraits are in radio.js.
 "use strict";
 
 // ---------- Settings: change these numbers to change how the game feels ----------
@@ -17,9 +17,15 @@ const SETTINGS = {
   scorpionHealth: 4, scorpionPoints: 50,
   giantHealth: 12, giantPoints: 150, giantsAppearAt: 500,
   chopperHealth: 20, chopperPoints: 200,
-  firstChopper: 5,       // seconds before the first gunship
+  firstChopper: 9,       // seconds before the first gunship
   chopperGap: [3.5, 6],  // shortest and longest quiet time between gunships
   burstRounds: 6,        // chain gun bullets per burst
+  radioAt: 6,            // seconds before the first radio call
+  firstDrop: 9,          // seconds before the first supply drop
+  dropGap: [6, 9],       // shortest and longest time between drops
+  cachePoints: 250, ramPoints: 25,
+  maxMultiplier: 5,
+  powerSeconds: { multiplier: 14, camo: 9, invincible: 7, drone: 20 },
 };
 
 const PLAYER_X = 60;
@@ -36,13 +42,19 @@ const FONT = {
   V: "55552", W: "55775", X: "55255", Y: "55222", Z: "71247",
   0: "75557", 1: "26227", 2: "71747", 3: "71317", 4: "55711", 5: "74717", 6: "74757",
   7: "71122", 8: "75757", 9: "75717", "!": "22202", ":": "02020", "-": "00700",
+  ".": "00002", ",": "00024", "'": "22000", "?": "61202", "+": "02720",
 };
 
 // ---------- Sound: made from simple beeps and static, no audio files ----------
-let audio = null, muted = false;
+let audio = null, speaker = null, muted = false;
 function wakeAudio() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!audio && Ctx) audio = new Ctx();
+  if (!audio && Ctx) {
+    audio = new Ctx();
+    speaker = audio.createGain(); // one volume knob, turned down while the radio talks
+    speaker.connect(audio.destination);
+  }
+  loadClips();
   if (audio && audio.state === "suspended") audio.resume();
 }
 function beep(from, to, seconds, type = "square", volume = 0.06, delay = 0) {
@@ -53,7 +65,7 @@ function beep(from, to, seconds, type = "square", volume = 0.06, delay = 0) {
   osc.frequency.exponentialRampToValueAtTime(to, t + seconds);
   gain.gain.setValueAtTime(volume, t);
   gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
-  osc.connect(gain).connect(audio.destination);
+  osc.connect(gain).connect(speaker);
   osc.start(t);
   osc.stop(t + seconds);
 }
@@ -71,7 +83,7 @@ function hiss(seconds, pitch, volume) {
   filter.frequency.value = pitch;
   gain.gain.setValueAtTime(volume, t);
   gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
-  src.connect(filter).connect(gain).connect(audio.destination);
+  src.connect(filter).connect(gain).connect(speaker);
   src.start(t);
   src.stop(t + seconds);
 }
@@ -80,6 +92,10 @@ const SOUND = {
   land: () => { hiss(0.15, 500, 0.2); beep(90, 45, 0.12, "triangle", 0.12); },
   gun: () => { hiss(0.04, 1900, 0.12); beep(260, 110, 0.05, "square", 0.03); },
   missile: () => { hiss(0.6, 1100, 0.3); beep(140, 420, 0.3, "sawtooth", 0.04); },
+  ring: () => { beep(1480, 1480, 0.07, "square", 0.05); beep(1110, 1110, 0.07, "square", 0.05, 0.08); beep(1480, 1480, 0.07, "square", 0.05, 0.16); beep(1110, 1110, 0.07, "square", 0.05, 0.24); },
+  pickup: () => [523, 784, 1047, 1568].forEach((n, i) => beep(n, n, 0.08, "square", 0.045, i * 0.05)),
+  shield: () => { hiss(0.3, 3200, 0.25); beep(1200, 300, 0.3, "triangle", 0.12); },
+  drone: () => beep(1500, 700, 0.04, "square", 0.018),
   noLock: () => beep(160, 150, 0.1, "square", 0.03),
   clank: () => beep(420, 260, 0.05, "triangle", 0.09),
   boom: () => { hiss(0.12, 2200, 0.3); hiss(0.8, 240, 0.6); beep(150, 28, 0.55, "sawtooth", 0.1); beep(70, 30, 0.7, "triangle", 0.18); },
@@ -110,11 +126,17 @@ function newGame(mode) {
     untilNext: 330, untilChopper: SETTINGS.firstChopper, chopper: null,
     holes: [], blocks: [], scorpions: [], shots: [], missiles: [], bullets: [], casings: [],
     bits: [], parts: [], fireballs: [], scorches: [],
+    drops: [], popups: [], untilDrop: SETTINGS.firstDrop, dropBag: [],
+    briefing: callsHeard ? "again" : "intro",
+    multiplier: 1, shield: false, power: { multiplier: 0, camo: 0, invincible: 0, drone: 0 },
+    drone: { x: -40, y: 90, reload: 0, kick: 0 },
+    radio: { queue: [], call: null, said: new Set(), rest: 0 },
   };
 }
 const score = () => Math.floor(game.distance / 15) + game.bonus;
 
 function startGame() {
+  hangUp();
   game = newGame("playing");
   SOUND.start();
 }
@@ -173,6 +195,67 @@ function updateWreckage(dt, move) {
   game.scorches = game.scorches.filter((c) => c.x > -60);
 }
 
+// ---- Points: every award is multiplied, and shown where you earned it ----
+function award(points, x, y) {
+  points *= game.multiplier;
+  game.bonus += points;
+  game.popups.push({ x, y, t: 0, words: "+" + points, color: game.multiplier > 1 ? "#ffd75a" : "#fff4d6", size: 2 });
+}
+
+// ---- Supply drops ----
+function spawnDrop(x) {
+  if (!game.dropBag.length) { // deal all of them in random order before repeating any
+    game.dropBag = ["multiplier", "multiplier", "cache", "cache", "shield", "camo", "invincible", "drone"].sort(() => Math.random() - 0.5);
+  }
+  game.drops.push({ x, high: Math.random() < 0.5 ? 22 : 66, kind: game.dropBag.pop() });
+  game.untilDrop = rand(...SETTINGS.dropGap);
+  say("supply", 25);
+}
+function collect(kind) {
+  const look = POWERS[kind];
+  let words = look.label;
+  if (kind === "multiplier") {
+    game.multiplier = Math.min(SETTINGS.maxMultiplier, game.multiplier + 1);
+    words = "SCORE X" + game.multiplier;
+  }
+  if (kind === "cache") award(SETTINGS.cachePoints, PLAYER_X + 84, GROUND - game.y - 52);
+  if (kind === "shield") game.shield = true;
+  if (kind === "drone" && !game.power.drone) game.drone = { x: -40, y: 70, reload: 1, kick: 0 };
+  if (kind in game.power) game.power[kind] = SETTINGS.powerSeconds[kind];
+  game.popups.push({ x: PLAYER_X + 40, y: GROUND - game.y - 64, t: -0.3, words, color: look.color, size: 2 });
+  for (let i = 0; i < 22; i++) { const a = (i / 22) * Math.PI * 2; puff(PLAYER_X + 40 + Math.cos(a) * 30, GROUND - game.y - 20 + Math.sin(a) * 20, Math.cos(a) * 90, Math.sin(a) * 70, 0.4, i % 2 ? look.color : "#ffffff", 3); }
+  SOUND.pickup();
+}
+function updatePowers(dt, move) {
+  for (const k in game.power) game.power[k] = Math.max(0, game.power[k] - dt);
+  if (!game.power.multiplier) game.multiplier = 1;
+  game.untilDrop -= dt;
+  const top = GROUND - game.y - 40, bottom = GROUND - game.y;
+  for (const d of game.drops) {
+    d.x -= move;
+    const y = GROUND - d.high;
+    if (d.x + 13 > PLAYER_X && d.x - 13 < PLAYER_X + 80 && y + 13 > top && y - 13 < bottom) { d.gone = true; collect(d.kind); }
+  }
+  game.drops = game.drops.filter((d) => !d.gone && d.x > -20);
+  for (const p of game.popups) p.t += dt;
+  game.popups = game.popups.filter((p) => p.t < 0.9);
+
+  // The drone trails overhead, picks the closest enemy, and keeps shooting
+  const d = game.drone, on = game.power.drone > 0;
+  d.x = mix(d.x, on ? PLAYER_X + 22 + Math.sin(game.time * 1.3) * 8 : -60, Math.min(1, dt * 4));
+  d.y = mix(d.y, GROUND - 88 - game.y * 0.45 + Math.sin(game.time * 3) * 3, Math.min(1, dt * 5));
+  d.reload -= dt; d.kick = Math.max(0, d.kick - dt);
+  if (!on || d.reload > 0) return;
+  const foes = game.scorpions.filter((e) => e.hp > 0 && e.x < W - 20 && e.x > d.x).map((e) => [e.x + e.w * 0.45, GROUND - 20 * e.size]);
+  const h = game.chopper;
+  if (h && h.phase !== "fall" && h.x < W + 20 && h.x > d.x + 20) foes.push([h.x, h.y + 3]);
+  if (!foes.length) return;
+  const [fx, fy] = foes.sort((a, b) => a[0] - b[0])[0], a = Math.atan2(fy - d.y - 6, fx - d.x - 10);
+  d.reload = 0.13; d.kick = 0.05; d.aim = a;
+  game.shots.push({ x: d.x + 10 + Math.cos(a) * 12, y: d.y + 6 + Math.sin(a) * 12, vx: Math.cos(a) * 620, vy: Math.sin(a) * 620, drone: true });
+  SOUND.drone();
+}
+
 // ---- Things in your path ----
 function spawn() {
   const roll = Math.random();
@@ -189,6 +272,7 @@ function spawn() {
   } else {
     const giant = score() >= SETTINGS.giantsAppearAt && roll > 0.87, size = giant ? 1.7 : 1;
     width = 76 * size;
+    if (giant) say("giant", 2);
     extra = giant ? 0.5 : 0; // giants are too tall to jump, so they get extra room for shooting
     game.scorpions.push({
       x: W + 14, w: width, size, tall: giant ? 999 : 26, flash: 0, steps: Math.random() * 8,
@@ -198,6 +282,7 @@ function spawn() {
   // Gaps are measured in seconds, so there is always time to land and react as speed rises.
   const rush = (game.speed - SETTINGS.startSpeed) / (SETTINGS.topSpeed - SETTINGS.startSpeed);
   game.untilNext = width + game.speed * (1.1 + extra - rush * 0.1 + Math.random() * 0.75);
+  if (game.untilDrop <= 0) spawnDrop(W + 14 + width + (game.untilNext - width) * 0.55); // always in the clear stretch between hazards
 }
 
 // ---- The gunship: swoop in, spin up, fire two bursts, then roar off over your head ----
@@ -208,8 +293,10 @@ function updateChopper(dt, move) {
     if (game.untilChopper > 0) return;
     const hp = SETTINGS.chopperHealth + Math.min(8, Math.floor(score() / 1500));
     game.chopper = { phase: "in", t: 0, x: W + 90, y: 40, tilt: 0, hp, full: hp, flash: 0, fired: 0, beat: 0, aim: 0, recoil: 0, hoverX: rand(335, 375), hoverY: rand(84, 104) };
+    say("hind", 5);
     return;
   }
+  const hidden = game.power.camo > 0; // it cannot aim at what it cannot see
   h.t += dt;
   h.flash = Math.max(0, h.flash - dt);
   h.recoil = Math.max(0, h.recoil - dt);
@@ -230,9 +317,10 @@ function updateChopper(dt, move) {
     h.tilt = mix(h.tilt, 0.1, dt * 5);
     // Each 1.45 second cycle: a red aiming beam for 0.6s, a burst, then a pause
     const cycle = Math.floor(h.t / 1.45), into = h.t % 1.45;
-    h.aim = into < 0.6 ? into / 0.6 : 0;
+    h.aim = into < 0.6 && !hidden ? into / 0.6 : 0;
     if (h.aim && Math.floor(into * 10) !== Math.floor((into - dt) * 10)) SOUND.lockOn();
     const due = cycle * SETTINGS.burstRounds + Math.min(SETTINGS.burstRounds, Math.max(0, Math.floor((into - 0.6) / 0.06)));
+    if (hidden) h.fired = due;
     if (h.fired < due) {
       h.fired++;
       h.recoil = 0.05;
@@ -268,12 +356,26 @@ function retireChopper() {
 }
 
 function takeHit() {
+  if (game.power.invincible > 0) return;
+  if (game.shield) { // the force field takes this one, then it's gone
+    game.shield = false;
+    game.safe = 1;
+    game.shake = 0.15;
+    for (let i = 0; i < 40; i++) { const a = (i / 40) * Math.PI * 2; puff(PLAYER_X + 40 + Math.cos(a) * 52, GROUND - game.y - 18 + Math.sin(a) * 32, Math.cos(a) * 130, Math.sin(a) * 110, rand(0.3, 0.6), i % 2 ? "#4fa8ff" : "#dff0ff", 3); }
+    return SOUND.shield();
+  }
   game.hull--;
   game.safe = SETTINGS.safeTime;
   game.shake = 0.3;
   sparks(PLAYER_X + 40, GROUND - game.y - 14, 26);
   fireball(PLAYER_X + 44, GROUND - game.y - 16, 13);
+  if (game.hull === 2) wreck(PLAYER_X + 14, GROUND - game.y - 24, ["plate", "plate"], 0.8);
+  if (game.hull === 1) { wreck(PLAYER_X + 68, GROUND - game.y - 10, ["tire", "plate", "gear"], 1); say("hurt", 5); }
   if (game.hull > 0) return SOUND.hurt();
+  hangUp();
+  game.radio.queue = [];
+  game.radio.rest = 0.9;
+  say("over", 9);
   explode(PLAYER_X + 40, GROUND - game.y - 14, 38, ["tire", "tire", "tire", "plate", "plate", "plate", "gear"]);
   game.mode = "over";
   SOUND.over();
@@ -340,10 +442,7 @@ function updateWeapons(dt) {
       e.flash = 0.04;
       for (let i = 0; i < 3; i++) puff(s.x + 4, s.y, rand(-90, 20), rand(-90, 40), 0.25, i % 2 ? "#3ff2ff" : "#ffb04a", 2, 200);
       if (e.hp > 0) { SOUND.clank(); continue; }
-      const giant = e.size > 1, limbs = ["claw", "claw", "leg", "leg", "leg", "tail", "shell", "head", "gear"];
-      game.bonus += giant ? SETTINGS.giantPoints : SETTINGS.scorpionPoints;
-      game.scorches.push({ x: e.x + e.w / 2, w: 44 * e.size });
-      explode(e.x + e.w / 2, GROUND - 20 * e.size, giant ? 44 : 27, giant ? [...limbs, ...limbs] : limbs, giant ? 1.2 : 1);
+      killScorpion(e);
     } else if (gunship && Math.abs(s.x - gunship.x) < 52 && Math.abs(s.y - gunship.y - 2) < 15) {
       s.gone = true;
       for (let i = 0; i < 2; i++) puff(s.x, s.y, rand(-80, 40), rand(-60, 60), 0.25, "#ffb04a");
@@ -373,13 +472,20 @@ function updateWeapons(dt) {
   }
   game.missiles = game.missiles.filter((m) => !m.gone && m.t < 3 && m.x < W + 60 && m.x > -60 && m.y > -60);
 }
+function killScorpion(e) {
+  const giant = e.size > 1, limbs = ["claw", "claw", "leg", "leg", "leg", "tail", "shell", "head", "gear"];
+  e.hp = 0;
+  award(giant ? SETTINGS.giantPoints : SETTINGS.scorpionPoints, e.x + e.w / 2, GROUND - 50 * e.size);
+  game.scorches.push({ x: e.x + e.w / 2, w: 44 * e.size });
+  explode(e.x + e.w / 2, GROUND - 20 * e.size, giant ? 44 : 27, giant ? [...limbs, ...limbs] : limbs, giant ? 1.2 : 1);
+}
 function hurtGunship(h, damage) {
   if (h.phase === "fall") return;
   h.hp -= damage;
   h.flash = 0.05;
   if (h.hp > 0) return SOUND.clank();
   h.phase = "fall"; h.vy = -40; h.aim = 0;
-  game.bonus += SETTINGS.chopperPoints;
+  award(SETTINGS.chopperPoints, h.x, h.y - 30);
   explode(h.x, h.y, 30, ["blade", "pod", "gear"], 0.8);
 }
 
@@ -388,11 +494,12 @@ function update(dt) {
   if (game.freeze > 0) { game.freeze -= dt; return; }
   game.time += dt;
   game.shake = Math.max(0, game.shake - dt);
+  if (speaker) speaker.gain.value = radioTalking() ? 0.4 : 1;
   for (const b of game.bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vy += b.fall * dt; b.life -= dt; }
   game.bits = game.bits.filter((b) => b.life > 0);
 
   if (game.mode === "title") { game.distance += 70 * dt; return; }
-  if (game.mode === "over") { game.overFor += dt; updateWreckage(dt, 0); return; }
+  if (game.mode === "over") { game.overFor += dt; updateWreckage(dt, 0); updateRadio(dt); return; }
 
   const move = game.speed * dt;
   game.speed = Math.min(SETTINGS.topSpeed, game.speed + SETTINGS.speedGain * dt);
@@ -404,6 +511,12 @@ function update(dt) {
   game.noLock = Math.max(0, game.noLock - dt);
   game.gunKick = Math.max(0, game.gunKick - dt);
   updateWreckage(dt, move);
+  updatePowers(dt, move);
+  game.playTime = (game.playTime || 0) + dt;
+  if (game.playTime > SETTINGS.radioAt) say(game.briefing, 9);
+  if (game.playTime > 45) say("coast", 12);
+  if (game.playTime > 70) say("machine", 12);
+  updateRadio(dt);
 
   // Jumping
   if ((held.jump || tapped.jump) && game.y === 0) launch(SETTINGS.jumpPower);
@@ -419,6 +532,11 @@ function update(dt) {
     }
   }
   if (game.y > 34 && game.vy > 0 && Math.random() < 0.3) puff(PLAYER_X + PISTONS[Math.floor(Math.random() * 3)], GROUND - game.y - 4, rand(-40, 0), 60, 0.25, "#bff8ff", 2);
+
+  // A damaged scout trails smoke, and the bare axle throws sparks off the road
+  const hurt = SETTINGS.hull - game.hull;
+  if (hurt > 0 && Math.random() < dt * 16 * hurt) puff(PLAYER_X + rand(4, 22), GROUND - game.y - 34, rand(-70, -30), rand(-60, -30), rand(0.5, 1.1), Math.random() < 0.3 ? "#5a3344" : "#1f1420", 6);
+  if (hurt > 1 && game.y === 0 && Math.random() < dt * 60) puff(PLAYER_X + 67, GROUND - 1, rand(-170, -60), rand(-90, -10), rand(0.15, 0.4), Math.random() < 0.5 ? "#fff0a8" : "#ff8a2a", 2, 300);
 
   // The world slides left; scorpions also walk toward you
   game.untilNext -= move;
@@ -448,12 +566,23 @@ function update(dt) {
     if (c.vy > 70) { c.vy *= -0.4; c.vx = c.vx * 0.5 - 60; } else c.landed = true;
   }
 
+  // Invincible: plow straight through anything standing on the road
+  if (game.power.invincible > 0) {
+    for (const e of game.scorpions) if (e.hp > 0 && e.x < PLAYER_X + 74 && e.x + e.w * 0.6 > PLAYER_X && game.y < 30 * e.size) killScorpion(e);
+    for (const b of game.blocks) {
+      if (b.gone || b.x > PLAYER_X + 74 || b.x + b.w < PLAYER_X || game.y > b.h) continue;
+      b.gone = true;
+      award(SETTINGS.ramPoints, b.x + b.w / 2, GROUND - 44);
+      explode(b.x + b.w / 2, GROUND - 12, 28, b.kind === "car" ? ["tire", "tire", "plate", "gear", "gear"] : ["gear", "gear", "plate"], 1.1);
+    }
+  }
+
   // Things hitting you (boxes are smaller than the art, in your favor)
-  if (game.safe === 0) {
+  if (game.safe === 0 && !game.power.invincible) {
     const left = PLAYER_X + 14, right = PLAYER_X + 62, top = GROUND - game.y - 30, bottom = GROUND - game.y - 3;
     const fell = game.y === 0 && game.holes.some((c) => PLAYER_X + 42 > c.x + 5 && PLAYER_X + 36 < c.x + c.w - 5);
     const crashed = game.blocks.some((b) => b.x + 9 < right && b.x + b.w - 9 > left && game.y < b.h - 9);
-    const bitten = game.scorpions.some((e) => e.hp > 0 && e.x + 10 < right && e.x + e.w - 20 * e.size > left && game.y < e.tall);
+    const bitten = !game.power.camo && game.scorpions.some((e) => e.hp > 0 && e.x + 10 < right && e.x + e.w - 20 * e.size > left && game.y < e.tall);
     const round = game.bullets.find((b) => !b.gone && b.x > left && b.x < right && b.y > top && b.y < bottom);
     if (round) round.gone = true;
     if (fell) launch(SETTINGS.jumpPower * 0.85);
@@ -463,7 +592,7 @@ function update(dt) {
   game.shots = game.shots.filter((s) => !s.gone && s.x < W + 10 && s.y > -10 && s.y < H);
   game.bullets = game.bullets.filter((b) => !b.gone && b.x > -10);
   game.casings = game.casings.filter((c) => c.x > -5);
-  for (const list of ["holes", "blocks", "scorpions"]) game[list] = game[list].filter((t) => t.x + t.w > -20 && t.hp !== 0);
+  for (const list of ["holes", "blocks", "scorpions"]) game[list] = game[list].filter((t) => t.x + t.w > -20 && t.hp !== 0 && !t.gone);
 }
 
 // ---------- Drawing ----------
@@ -523,10 +652,14 @@ function drawPistons(bodyY) {
   }
 }
 function drawScout() {
+  const ghost = game.power.camo > 0 && !(game.power.camo < 2 && Math.floor(game.time * 8) % 2); // flickers before it runs out
+  const gold = game.power.invincible > 0 && !(game.power.invincible < 2 && Math.floor(game.time * 8) % 2);
+  const hurt = SETTINGS.hull - game.hull, art = SCOUTS[Math.min(2, Math.max(0, hurt))], lostWheel = hurt >= 2;
+  if (ghost) ctx.globalAlpha = 0.22;
   const air = game.y > 0, y = GROUND - game.y;
   const squash = game.squash > 0 ? Math.round(Math.sin((game.squash / 0.16) * Math.PI) * 4) : 0;
   const bump = !air && Math.floor(game.distance / 14) % 5 === 0 ? 1 : 0;
-  const bodyY = y - 8 + squash - bump, tilt = air ? (game.vy > 0 ? 0.09 : -0.05) : 0;
+  const bodyY = y - 8 + squash - bump, tilt = (air ? (game.vy > 0 ? 0.09 : -0.05) : 0) - (lostWheel ? 0.05 : 0);
   drawPistons(bodyY);
   // Missile launcher on the turret roof: two tubes that raise to fire
   const [px] = podMount(), py = bodyY - 31, up = game.chopper && game.chopper.phase !== "fall" ? -0.5 : -0.12, pc = Math.cos(up), pn = Math.sin(up);
@@ -542,9 +675,45 @@ function drawScout() {
   view.line(mx + c * 4, my + n * 4, mx + c * 15, my + n * 15, "#2a3024", 4);
   for (let i = 6; i < 15; i += 3) box(mx + c * i, my + n * i - 1, 1, 2, "#77785f");
   if (game.gunKick > 0.02) { view.disc(mx + c * 30, my + n * 30, 4, "#ff8a2a"); view.line(mx + c * 27, my + n * 27, mx + c * 37, my + n * 37, "#fff6c8", 2); }
-  if (tilt) stampTilted(ctx, SCOUT, PLAYER_X, bodyY - SCOUT_FLOOR, tilt); else stamp(SCOUT, PLAYER_X, bodyY - SCOUT_FLOOR);
+  const hullY = bodyY - SCOUT_FLOOR;
+  if (gold) {
+    const glow = Math.floor(game.time * 20) % 3;
+    for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2]]) stampTilted(ctx, SCOUT_GOLD, PLAYER_X + dx, hullY + dy, tilt);
+    ctx.globalAlpha = 0.35;
+    for (let i = 1; i < 4; i++) stampTilted(ctx, SCOUT_GOLD, PLAYER_X - i * 11 - glow, hullY, tilt);
+    ctx.globalAlpha = 1;
+  }
+  if (tilt) stampTilted(ctx, art, PLAYER_X, hullY, tilt); else stamp(art, PLAYER_X, hullY);
+  if (ghost) { // a shimmer of light bending round the hull
+    ctx.globalAlpha = 0.5;
+    for (let row = Math.floor(game.time * 24) % 4; row < SCOUT.h; row += 4) ctx.drawImage(SCOUT_GHOST.canvas, 0, row, SCOUT.w, 1, PLAYER_X + Math.round(Math.sin(row + game.time * 9) * 2), hullY + row, SCOUT.w, 1);
+    ctx.globalAlpha = 0.22;
+  }
   const turn = Math.floor(game.distance / 4) % 3;
-  WHEEL_X.forEach((wx, i) => stamp(WHEELS[turn], PLAYER_X + wx - 9, y - 17 + (air ? 3 + (1.5 - i) * tilt * 17 : 0)));
+  WHEEL_X.forEach((wx, i) => {
+    if (lostWheel && i === 3) { // bare, glowing axle
+      view.disc(PLAYER_X + wx, bodyY + 3, 3, "#0d0812"); view.disc(PLAYER_X + wx, bodyY + 3, 1.5, "#ff8a2a");
+      return;
+    }
+    stamp(WHEELS[turn], PLAYER_X + wx - 9, y - 17 + (air ? 3 + (1.5 - i) * tilt * 17 : 0));
+  });
+  ctx.globalAlpha = 1;
+  // Battle damage: engine fire after one hit, a second fire once the wheel is gone
+  if (hurt >= 1) flames(PLAYER_X + 5, bodyY - 15, 18, lostWheel ? 26 : 18);
+  if (hurt >= 2) { flames(PLAYER_X + 33, bodyY - 12, 12, 13); flames(PLAYER_X + 62, bodyY - 5, 12, 15); }
+  if (game.shield) {
+    const cx = PLAYER_X + 40, cy = y - 20, pulse = Math.sin(game.time * 6);
+    ctx.globalAlpha = 0.16;
+    for (let dy = -32; dy <= 32; dy++) { const half = Math.sqrt(1 - (dy / 33) ** 2) * 54; box(cx - half, cy + dy, half * 2, 1, "#4fa8ff"); }
+    ctx.globalAlpha = 0.9;
+    for (let i = 0; i < 150; i++) {
+      const a = (i / 150) * Math.PI * 2, lit = Math.sin(a * 3 - game.time * 7) > 0.3;
+      box(cx + Math.cos(a) * 54, cy + Math.sin(a) * 33, lit ? 2 : 1, lit ? 2 : 1, lit ? "#dff0ff" : "#4fa8ff");
+    }
+    ctx.globalAlpha = 0.25 + pulse * 0.1;
+    for (let gy = -24; gy <= 24; gy += 8) for (let gx = -48; gx <= 48; gx += 10) { const ox = gx + ((gy / 8) % 2 ? 5 : 0); if ((ox / 50) ** 2 + (gy / 29) ** 2 < 1) box(cx + ox, cy + gy, 3, 1, "#bfe0ff"); }
+    ctx.globalAlpha = 1;
+  }
 }
 function drawChopper(h) {
   const gunX = h.x - 56, gunY = h.y + 14;
@@ -573,6 +742,24 @@ function drawChopper(h) {
   box(hubX - 5, hubY - 1, 11, 4, "#1c1a18");
   const tx = h.x + 62, ty = h.y - 18 - 62 * h.tilt, tr = 11;
   for (let k = 0; k < 3; k++) { const a = spin + (k * Math.PI * 2) / 3; view.line(tx, ty, tx + Math.cos(a) * tr, ty + Math.sin(a) * tr, "#1c1a18", 2); }
+}
+function drawDrone() {
+  const d = game.drone;
+  if (d.x < -30) return;
+  const a = d.aim || 0, gx = d.x + 6, gy = d.y + 6;
+  stamp(DRONE, d.x - 20, d.y - 10);
+  view.line(gx, gy, gx + Math.cos(a) * 11, gy + Math.sin(a) * 11, "#0d0812", 3); view.line(gx, gy, gx + Math.cos(a) * 10, gy + Math.sin(a) * 10, "#a8ab7c", 1);
+  if (d.kick > 0.02) view.disc(gx + Math.cos(a) * 13, gy + Math.sin(a) * 13, 3, "#9ff6ff");
+  for (const rx of [-15, 16]) { const half = Math.abs(Math.cos(game.time * 40 + rx)) * 10; box(d.x + rx - half, d.y - 8, half * 2, 1, "#e8dcd0"); box(d.x + rx - 10, d.y - 8, 20, 1, "#e8dcd055"); }
+  if (Math.floor(game.time * 4) % 2) box(d.x - 7, d.y - 2, 2, 2, "#ff2638");
+}
+function drawDrop(d) {
+  const y = GROUND - d.high + Math.sin(game.time * 4 + d.high) * 3, color = POWERS[d.kind].color;
+  ctx.globalAlpha = 0.18 + 0.08 * Math.sin(game.time * 8);
+  view.disc(d.x, y, 21, color);
+  box(d.x - 4, 0, 8, y - 15, color); // beacon, so it can be spotted from a distance
+  ctx.globalAlpha = 1;
+  stamp(DROPS[d.kind], d.x - 15, y - 15);
 }
 function drawFireball(f) {
   if (f.t < 0) return;
@@ -656,22 +843,27 @@ function draw() {
     if (c.small) { box(c.x, c.y, flat ? 3 : 1, flat ? 1 : 3, "#ffd75a"); continue; }
     box(c.x, c.y, flat ? 4 : 2, flat ? 2 : 4, "#8a5a1c"); box(c.x, c.y, flat ? 3 : 1, flat ? 1 : 3, "#ffd75a");
   }
+  for (const d of game.drops) drawDrop(d);
   if (game.chopper) drawChopper(game.chopper);
   for (const s of game.shots) {
-    view.line(s.x - s.vx * 0.022, s.y - s.vy * 0.022, s.x, s.y, "#ff8c42", 1);
-    view.line(s.x - s.vx * 0.008, s.y - s.vy * 0.008, s.x, s.y, "#fff0a8", 2);
+    view.line(s.x - s.vx * 0.022, s.y - s.vy * 0.022, s.x, s.y, s.drone ? "#19a8c8" : "#ff8c42", 1);
+    view.line(s.x - s.vx * 0.008, s.y - s.vy * 0.008, s.x, s.y, s.drone ? "#c8fbff" : "#fff0a8", 2);
   }
   for (const m of game.missiles) drawMissile(m);
   for (const b of game.bullets) { view.line(b.x - b.vx * 0.035, b.y - b.vy * 0.035, b.x, b.y, "#ff5a2a", 2); box(b.x - 1, b.y - 1, 3, 3, "#fff6c8"); }
 
   const wrecked = game.mode === "over";
   if (!wrecked && !(game.safe > 0 && Math.floor(game.time * 14) % 2)) drawScout();
+  if (!wrecked) drawDrone();
   for (const q of game.parts) drawPart(q);
   for (const f of game.fireballs) drawFireball(f);
   for (const b of game.bits) {
     const size = Math.max(1, Math.round(b.size * (0.4 + 0.6 * (b.life / b.full))));
     box(b.x - size / 2, b.y - size / 2, size, size, b.color);
   }
+
+  for (const p of game.popups) text(p.words, p.x + p.size, p.y - Math.max(0, p.t) * 26 + p.size, p.size, "#1a0f24", "center"), text(p.words, p.x, p.y - Math.max(0, p.t) * 26, p.size, p.color, "center");
+  drawRadio();
 
   if (game.mode !== "title") {
     text("SCORE " + String(score()).padStart(5, "0"), 10, 9, 3);
@@ -683,12 +875,21 @@ function draw() {
     box(38, 31, 46, 8, "#2b1233"); box(39, 32, 44 * (1 - game.rearm / SETTINGS.missileDelay), 6, ready ? (lock ? "#b6ff3c" : "#8a9a6a") : "#ff8a2a");
     if (game.noLock > 0) text("NO TARGET", 90, 30, 2, "#ff4d5e");
     else if (ready && lock && Math.floor(game.time * 6) % 2) text("LOCKED", 90, 30, 2, "#b6ff3c");
-    if (muted) text("MUTED", 10, 46, 2, "#ffd166");
+    let row = 46; // active power-ups and the time left on each
+    for (const k in game.power) {
+      if (!game.power[k]) continue;
+      const words = k === "multiplier" ? "SCORE X" + game.multiplier : { camo: "CAMO", invincible: "INVINCIBLE", drone: "DRONE" }[k], full = SETTINGS.powerSeconds[k];
+      text(words, 10, row, 2, POWERS[k].color);
+      box(94, row + 2, 46, 6, "#2b1233"); box(95, row + 3, 44 * (game.power[k] / full), 4, POWERS[k].color);
+      row += 14;
+    }
+    if (game.shield) text("FORCE FIELD", 10, row, 2, POWERS.shield.color);
+    if (muted) text("MUTED", W - 10, 34, 2, "#ffd166", "right");
   }
   const flash = Math.floor(game.time * 2.5) % 2 === 0;
   if (game.mode === "title") {
     title("PIXEL PATROL", 28, 8, "#ffd166");
-    title("THE WASTELAND HAS WINGS NOW", 78, 2, "#fff4d6");
+    title("THE MACHINES ARE OFF THE LEASH", 78, 2, "#fff4d6");
     if (flash) title("PRESS SPACE OR TAP", 132, 3, "#fff4d6");
     if (best) title("BEST " + best, 156, 2, "#ffd166");
   } else if (game.mode === "paused") {
@@ -706,20 +907,27 @@ const KEYS = { Space: "jump", ArrowUp: "jump", KeyW: "jump", KeyX: "gun", ArrowR
 function press(action) {
   wakeAudio();
   if (game.mode === "title" || (game.mode === "over" && game.overFor > 0.8)) return startGame();
-  if (game.mode === "paused") { game.mode = "playing"; return; }
+  if (game.mode === "paused") return resume();
   held[action] = tapped[action] = true;
 }
 function pause() {
   held.jump = held.gun = held.missile = false;
-  if (game.mode === "playing") game.mode = "paused";
+  if (game.mode !== "playing") return;
+  game.mode = "paused";
+  pauseRadio(true);
+}
+function resume() {
+  game.mode = "playing";
+  pauseRadio(false);
 }
 
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (KEYS[e.code]) { e.preventDefault(); if (!e.repeat) press(KEYS[e.code]); }
   if (e.repeat) return;
-  if (e.code === "KeyM") muted = !muted;
-  if (e.code === "KeyP") game.mode === "paused" ? (game.mode = "playing") : pause();
+  if (e.code === "KeyM") { muted = !muted; if (game.radio.call && game.radio.call.clip) game.radio.call.clip.muted = muted; }
+  if (e.code === "KeyP") game.mode === "paused" ? resume() : pause();
+  if (e.code === "KeyC") hangUp();
 });
 addEventListener("keyup", (e) => { if (KEYS[e.code]) held[KEYS[e.code]] = false; });
 
