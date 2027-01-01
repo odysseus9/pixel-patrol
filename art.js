@@ -237,39 +237,64 @@ const ROAD = layer(960, (p) => {
   }
 });
 
-// ---------- Scout vehicle (faces right, 68 x 34, wheels drawn separately) ----------
+// Paints only on top of what is already drawn: used for camouflage, shadow and grime.
+function onTop(p, paint) {
+  p.c.globalCompositeOperation = "source-atop";
+  paint();
+  p.c.globalCompositeOperation = "source-over";
+  p.c.globalAlpha = 1;
+}
+function blotches(p, r, colors, count, size) {
+  for (let i = 0; i < count; i++) {
+    let x = r() * p.w, y = r() * p.h;
+    const color = colors[i % colors.length];
+    for (let k = 0; k < 5; k++) { p.box(x, y, size * (0.6 + r()), 2 + r() * 3, color); x += r() * size - size * 0.35; y += 2; }
+  }
+}
+
+// ---------- Scout vehicle: eight-wheeled armored recon car (faces right). Wheels and weapons are separate. ----------
+const SCOUT_FLOOR = 36; // the row of the picture where the hull bottom sits
 const SCOUT = (() => {
-  const p = makePic(72, 36);
-  // Hull: faceted plates, light on top, dark underneath
-  p.poly([[5, 17], [12, 11], [46, 11], [58, 17], [66, 22], [63, 27], [8, 27], [3, 23]], "#3a4a5c");
-  p.poly([[5, 17], [12, 11], [46, 11], [58, 17]], "#6f8aa0");
-  p.poly([[3, 23], [66, 22], [63, 27], [8, 27]], "#222c3a");
-  p.line(13, 11, 45, 11, "#b9d3e0");
-  p.line(22, 12, 19, 26, "#1a222e"); p.line(40, 12, 42, 26, "#1a222e");
-  // Hazard stripes, vents, rivets
-  for (let i = 0; i < 4; i++) p.line(24 + i * 4, 23, 26 + i * 4, 20, "#ffb52e", 2);
-  for (let i = 0; i < 4; i++) p.box(8 + i * 3, 18, 2, 4, "#131a24");
-  for (const x of [20, 30, 38, 46]) p.box(x, 14, 1, 1, "#d6e6ee");
-  // Neon: cyan visor and trim, magenta rear thruster
-  p.poly([[48, 13], [55, 16], [60, 19], [50, 19]], "#0f5a73");
-  p.line(49, 15, 57, 18, "#3ff2ff", 2); p.box(50, 15, 2, 1, "#e2feff");
-  p.line(7, 27, 62, 27, "#19c8e8"); p.box(44, 22, 16, 1, "#3ff2ff"); p.box(62, 23, 3, 2, "#fff6b0");
-  p.box(2, 19, 3, 5, "#ff2e88"); p.box(1, 20, 2, 3, "#ffa3cf");
-  // Main turret and cannon
-  p.poly([[22, 11], [25, 5], [38, 5], [43, 11]], "#55697d"); p.line(26, 5, 37, 5, "#b9d3e0"); p.box(33, 8, 5, 1, "#ff2e88");
-  p.box(40, 7, 25, 3, "#2a3442"); p.box(40, 7, 25, 1, "#8fa8ba"); p.box(50, 6, 8, 5, "#3a4a5c"); p.box(63, 6, 4, 5, "#1a222e"); p.box(53, 8, 3, 1, "#3ff2ff");
-  // Antennas and back rack
-  p.line(12, 11, 8, 1, "#8fa8ba"); p.box(7, 0, 2, 2, "#ff2e88"); p.box(13, 7, 7, 4, "#7a4a34"); p.box(13, 9, 7, 1, "#3c241d");
+  const p = makePic(84, 42), r = dice(44);
+  // Boat-shaped hull with a long sloped nose, then the turret
+  p.poly([[3, 20], [8, 15], [54, 15], [78, 25], [80, 28], [74, 36], [9, 36], [3, 29]], "#66704a");
+  p.poly([[22, 15], [25, 8], [30, 6], [43, 6], [49, 10], [51, 15]], "#66704a");
+  onTop(p, () => {
+    blotches(p, r, ["#3d4a31", "#5b4630", "#23271f"], 17, 11); // woodland camouflage
+    p.c.globalAlpha = 0.3; p.poly([[0, 26], [84, 27], [84, 42], [0, 42]], "#0b0d10"); // shaded lower hull
+    p.c.globalAlpha = 0.22; p.poly([[3, 20], [8, 15], [54, 15], [78, 25], [60, 20], [8, 19]], "#fff0c0"); p.box(25, 6, 24, 2, "#fff0c0");
+    p.c.globalAlpha = 0.5; for (let i = 0; i < 40; i++) p.box(r() * 84, 31 + r() * 6, 2 + r() * 3, 1, "#a8774a"); // dust
+  });
+  // Panel lines, hatches, bolts
+  p.line(4, 26, 79, 27, "#1f241b"); p.line(20, 16, 18, 26, "#2a3024"); p.line(54, 16, 56, 26, "#2a3024"); p.line(54, 15, 78, 25, "#98a06c");
+  p.box(31, 18, 12, 7, "#2a3024"); p.box(32, 19, 10, 5, "#56603e"); p.box(40, 21, 1, 1, "#c8c59a");
+  for (const x of [7, 14, 24, 47, 52]) p.box(x, 24, 1, 1, "#a8ab7c");
+  // Dark wheel arches
+  for (const x of [13, 30, 50, 67]) p.disc(x, 37, 8.5, "#14150f");
+  p.box(0, 37, 84, 5, "#14150f"); p.c.clearRect(0, 37, 84, 5);
+  // Stowed gear: rucksacks, jerry can, tow cable, shovel
+  p.box(2, 15, 6, 6, "#5b4f36"); p.box(2, 17, 6, 1, "#2e281c"); p.box(8, 10, 8, 5, "#6e6444"); p.box(8, 12, 8, 1, "#3c3625"); p.box(16, 11, 5, 4, "#4d4a33");
+  p.box(22, 19, 6, 6, "#39452c"); p.line(22, 19, 27, 24, "#59683f"); p.line(58, 22, 70, 27, "#8d8a78"); p.box(70, 27, 2, 2, "#8d8a78");
+  // Driver's periscopes, headlights behind a brush guard
+  p.box(56, 15, 7, 2, "#2a3024"); p.box(57, 15, 2, 1, "#7fb8b4"); p.box(60, 16, 2, 1, "#7fb8b4");
+  p.box(74, 27, 3, 3, "#ffe9a8"); p.line(73, 26, 79, 31, "#1f241b");
+  // Turret: commander's hatch, smoke grenade tubes, sensor mast
+  p.box(29, 4, 8, 2, "#39452c"); p.box(30, 3, 5, 1, "#56603e"); for (let i = 0; i < 3; i++) { p.box(41 + i * 3, 11, 2, 4, "#1b1e17"); p.box(41 + i * 3, 11, 2, 1, "#7c8062"); }
+  p.line(12, 10, 8, 0, "#1b1e17"); p.line(24, 8, 21, 0, "#1b1e17");
+  // The cyberpunk flair: a few thin lights and a scanning optic, nothing more
+  p.box(39, 2, 5, 4, "#1b1e17"); p.box(42, 3, 2, 2, "#3ff2ff"); p.line(8, 29, 24, 29, "#1ba9b8"); p.box(58, 30, 9, 1, "#1ba9b8"); p.box(2, 24, 2, 3, "#ff2e88"); p.box(32, 22, 5, 1, "#3ff2ff");
   return outlined(p);
 })();
+const WHEEL_X = [13, 30, 50, 67];
 const WHEELS = [0, 1, 2].map((f) => {
-  const p = makePic(15, 15);
-  p.disc(7, 7, 6, "#1b1722"); p.disc(7, 7, 4, "#4a4658"); p.disc(7, 7, 2, "#19c8e8"); p.box(7, 7, 1, 1, "#e2feff");
-  for (let k = 0; k < 8; k++) {
-    const a = ((k + f / 3) / 8) * Math.PI * 2;
-    p.box(7 + Math.cos(a) * 6, 7 + Math.sin(a) * 6, 2, 2, "#3a3446");
-    if (k % 2) p.box(7 + Math.cos(a) * 3.4, 7 + Math.sin(a) * 3.4, 1, 1, "#a9a4bb");
+  const p = makePic(19, 19);
+  p.disc(9, 9, 8, "#1c1b19"); p.disc(9, 9, 6, "#2b2a27"); p.disc(9, 9, 4, "#4d5439"); p.disc(9, 9, 1.5, "#23271f");
+  for (let k = 0; k < 10; k++) {
+    const a = ((k + f / 3) / 10) * Math.PI * 2;
+    p.box(9 + Math.cos(a) * 7.4, 9 + Math.sin(a) * 7.4, 2, 2, "#3b3934");
+    if (k % 2) p.box(9 + Math.cos(a) * 2.9, 9 + Math.sin(a) * 2.9, 1, 1, "#a8ab7c");
   }
+  p.box(5, 4, 4, 1, "#6a6659");
   return outlined(p);
 });
 
@@ -334,38 +359,48 @@ const SCORPIONS = { 1: [], 1.7: [] };
 for (const size of [1, 1.7]) for (let i = 0; i < STRIDES; i++) SCORPIONS[size].push(makeScorpion(size, i));
 const SCORPIONS_HIT = { 1: SCORPIONS[1].map((p) => tinted(p, "#fff")), 1.7: SCORPIONS[1.7].map((p) => tinted(p, "#fff")) };
 
-// ---------- Raider gunship (faces left) ----------
+// ---------- Raider gunship: a worn-out Hind (faces left) ----------
 const CHOPPER = (() => {
-  const p = makePic(112, 52);
-  // Tail boom, fin and ragged banner
-  p.poly([[62, 17], [104, 14], [106, 18], [64, 27]], "#5a4636"); p.line(64, 18, 104, 15, "#9a7a55");
-  p.poly([[96, 15], [103, 3], [109, 2], [107, 17]], "#6e3a26"); p.line(103, 4, 98, 14, "#b5623a");
-  p.poly([[94, 18], [106, 17], [108, 22], [99, 22]], "#3d3029");
-  // Fuselage: heavy, patched and rusty
-  p.poly([[14, 24], [22, 17], [34, 11], [60, 11], [70, 17], [70, 28], [58, 35], [26, 35], [13, 31]], "#6b5540");
-  p.poly([[22, 17], [34, 11], [60, 11], [70, 17], [68, 20], [24, 20]], "#a08460");
-  p.poly([[13, 30], [70, 27], [58, 35], [26, 35]], "#3d3029");
-  p.poly([[44, 19], [56, 18], [57, 28], [45, 29]], "#8c4428"); p.poly([[60, 20], [67, 20], [67, 26], [60, 26]], "#7a6a58");
-  for (const [x, y] of [[45, 20], [55, 19], [46, 28], [56, 27], [61, 21], [66, 25]]) p.box(x, y, 1, 1, "#e0b27a");
-  for (const [x, y, h] of [[38, 21, 6], [50, 29, 4], [63, 27, 4]]) p.box(x, y, 1, h, "#8c4428");
-  // Engine housing and exhaust
-  p.poly([[36, 11], [40, 6], [58, 6], [64, 12]], "#4c3c31"); p.line(41, 6, 57, 6, "#9a7a55");
-  for (let i = 0; i < 4; i++) p.box(43 + i * 4, 8, 2, 3, "#1c1414");
-  p.box(62, 8, 7, 4, "#2a2020"); p.box(68, 9, 2, 2, "#ff8a2a");
-  // Two stepped bubble canopies with war paint teeth under the nose
-  p.disc(20, 22, 5, "#16323a"); p.disc(30, 16, 5, "#16323a"); p.box(17, 19, 4, 1, "#7fd8d0"); p.box(27, 13, 4, 1, "#7fd8d0"); p.line(16, 25, 34, 19, "#3d3029");
-  p.poly([[13, 27], [28, 26], [26, 32], [15, 31]], "#8f1622");
-  for (let i = 0; i < 4; i++) p.poly([[14 + i * 3.4, 27], [17 + i * 3.4, 27], [15.5 + i * 3.4, 31]], "#f3e2c0");
-  // Stub wing with rocket pods, and welded spikes
-  p.poly([[38, 24], [58, 23], [60, 27], [36, 28]], "#2f2622"); p.box(36, 28, 17, 6, "#55483c"); p.box(36, 28, 17, 1, "#a08460"); p.box(34, 29, 3, 4, "#1c1414");
-  p.box(34, 30, 1, 2, "#ff8a2a");
-  for (const x of [26, 32]) p.poly([[x, 35], [x + 4, 35], [x + 1, 40]], "#b9b2a6");
-  for (const [x, y] of [[13, 29], [12, 25]]) p.line(x, y, x - 8, y + 1, "#cfc8bb", 2);
-  // Skull on the nose armor, skids
-  p.disc(64, 23, 3, "#f3e2c0"); p.box(62, 23, 2, 2, "#1c1414"); p.box(65, 23, 2, 2, "#1c1414"); p.box(63, 26, 3, 2, "#f3e2c0");
-  p.line(30, 35, 27, 41, "#2f2622", 2); p.line(56, 35, 59, 41, "#2f2622", 2); p.line(19, 42, 66, 42, "#6b5540", 2); p.line(19, 42, 16, 39, "#6b5540", 2);
-  // Chain gun turret
-  p.disc(21, 35, 3, "#2f2622"); p.box(51, 2, 3, 5, "#2f2622");
+  const p = makePic(146, 54), r = dice(24);
+  const body = [[6, 32], [10, 29], [30, 27], [50, 20], [56, 10], [80, 10], [94, 19], [134, 19], [135, 23], [96, 32], [84, 39], [72, 42], [34, 42], [16, 39], [8, 36]];
+  // Swept tail fin, tailplane, fuselage and boom
+  p.poly([[120, 20], [131, 2], [138, 2], [135, 22]], "#86794f");
+  p.poly(body, "#86794f");
+  onTop(p, () => {
+    blotches(p, r, ["#4b573a", "#4b573a", "#6b5a3a"], 24, 15); // faded camouflage
+    p.c.globalAlpha = 0.55; p.poly([[0, 36], [84, 35], [96, 29], [140, 21], [140, 54], [0, 54]], "#6f8286"); // pale belly
+    p.c.globalAlpha = 0.28; p.poly([[0, 38], [90, 36], [140, 22], [140, 54], [0, 54]], "#0b0d10");
+    p.c.globalAlpha = 0.25; p.poly([[50, 20], [56, 10], [80, 10], [94, 19], [134, 19], [134, 21], [90, 22], [56, 14]], "#fff0c0");
+    p.c.globalAlpha = 0.6; for (let i = 0; i < 9; i++) p.box(84 + i * 5, 17 + r() * 4, 7, 2, "#1c1a18"); // exhaust soot down the boom
+    p.c.globalAlpha = 1;
+  });
+  p.poly([[108, 24], [124, 21], [127, 25], [111, 28]], "#4b573a"); p.line(108, 24, 124, 21, "#a89a68");
+  // Two stepped cockpits, gunner in front and pilot above and behind, with flat framed glass
+  p.poly([[13, 29], [17, 22], [24, 19], [31, 20], [33, 28]], "#1d3538"); p.poly([[17, 23], [23, 20], [26, 20], [20, 26]], "#5f9692");
+  p.poly([[33, 26], [36, 16], [43, 12], [51, 13], [52, 22]], "#1d3538"); p.poly([[37, 17], [43, 13], [46, 13], [40, 21]], "#5f9692");
+  for (const q of [[13, 29, 17, 22], [17, 22, 24, 19], [24, 19, 31, 20], [25, 19, 26, 28], [13, 29, 33, 27], [33, 26, 36, 16], [36, 16, 43, 12], [43, 12, 51, 13], [44, 12, 45, 23], [33, 26, 52, 21]]) p.line(...q, "#3e4630");
+  p.line(28, 21, 31, 25, "#d8e6e0"); p.line(31, 21, 28, 25, "#d8e6e0"); // cracked glass
+  // Engine: round dust filter intake, oily cowling, exhaust
+  p.poly([[54, 12], [58, 6], [76, 6], [86, 14], [80, 17], [56, 17]], "#5a5a3e"); p.line(58, 6, 76, 6, "#a89a68");
+  p.disc(55, 12, 4.5, "#2a2a20"); p.disc(55, 12, 3, "#77704c"); p.disc(54, 11, 1, "#c4b884");
+  for (let i = 0; i < 4; i++) p.box(63 + i * 4, 9, 2, 5, "#2f3024"); p.box(80, 12, 7, 5, "#1c1a18"); p.box(85, 13, 2, 3, "#c4592a");
+  p.box(64, 2, 7, 5, "#2f3024");
+  // Troop cabin windows and door
+  for (const x of [59, 67, 75]) { p.box(x, 22, 5, 5, "#2a2a20"); p.box(x + 1, 23, 3, 3, "#1d3538"); p.box(x + 1, 23, 1, 1, "#5f9692"); }
+  p.line(56, 20, 56, 38, "#3a3c2a"); p.line(83, 19, 83, 36, "#3a3c2a"); p.line(97, 20, 97, 30, "#3a3c2a"); p.line(112, 19, 112, 26, "#3a3c2a");
+  // Battle damage: rust, a welded scrap plate, mismatched panels, bullet holes, faded red star
+  p.poly([[36, 29], [48, 28], [49, 36], [37, 37]], "#8a4a2a"); p.line(36, 29, 48, 28, "#c07a48"); for (const [x, y] of [[37, 30], [47, 29], [38, 36], [47, 35]]) p.box(x, y, 1, 1, "#f0c890");
+  p.poly([[100, 20], [110, 20], [110, 26], [100, 28]], "#7d3c26"); p.box(88, 23, 7, 5, "#8f8f88"); p.box(126, 8, 7, 5, "#a03026"); p.box(128, 6, 3, 9, "#a03026");
+  for (const [x, y, h] of [[20, 33, 5], [61, 28, 7], [70, 28, 4], [92, 24, 6], [104, 24, 4], [116, 21, 4]]) p.box(x, y, 1, h, "#8a4a2a");
+  for (const [x, y] of [[28, 33], [31, 36], [53, 31], [79, 31], [90, 21], [106, 22], [119, 22], [122, 17]]) { p.box(x - 1, y - 1, 3, 3, "#b0a070"); p.box(x, y, 1, 1, "#0b0d10"); }
+  // Drooping stub wing with rocket pod and anti-tank tubes
+  p.poly([[56, 27], [78, 26], [76, 34], [52, 35]], "#3e4630"); p.line(56, 27, 78, 26, "#8f8a5c");
+  p.box(46, 35, 24, 7, "#5a5d48"); p.box(46, 35, 24, 2, "#8f8a5c"); p.box(44, 36, 3, 5, "#1c1a18"); p.box(44, 37, 1, 1, "#c4592a"); p.box(44, 39, 1, 1, "#c4592a");
+  p.box(69, 37, 4, 3, "#3e4630"); p.box(74, 34, 3, 8, "#3e4630"); p.box(62, 43, 18, 2, "#77704c"); p.box(60, 43, 2, 2, "#c4b884");
+  // Lowered landing gear, air-data probe, chin sensor
+  p.line(26, 41, 24, 47, "#2a2a20", 2); p.disc(24, 48, 2.5, "#1c1a18"); p.box(24, 48, 1, 1, "#8f8f88"); p.line(80, 39, 86, 46, "#2a2a20", 2); p.disc(86, 48, 3.5, "#1c1a18"); p.disc(86, 48, 1, "#8f8f88");
+  p.line(12, 27, 1, 25, "#2a2a20"); p.box(28, 41, 6, 3, "#2a2a20");
+  p.disc(17, 39, 3, "#2a2a20");
   return outlined(p);
 })();
 const CHOPPER_HIT = tinted(CHOPPER, "#fff");
@@ -447,4 +482,20 @@ const BLOCKS = {
     for (let x = 2; x < 56; x++) { p.box(x, 11 + Math.sin(x / 2.2) * 3, 1, 1, "#d6cfdb"); if (x % 6 === 0) p.box(x - 1, 9 + Math.sin(x / 2.2) * 3, 3, 1, "#d6cfdb"); }
     return outlined(p);
   })(),
+};
+
+// ---------- Wreckage: pieces that fly off when something is destroyed ----------
+const part = (w, h, paint) => { const p = makePic(w, h); paint(p); return outlined(p); };
+const PARTS = {
+  claw: part(18, 14, (p) => { p.disc(12, 7, 4, "#6d1226"); p.disc(11, 6, 3, "#c41f3a"); p.poly([[10, 3], [3, 1], [1, 4], [8, 6]], "#c41f3a"); p.poly([[9, 8], [2, 9], [5, 12], [11, 11]], "#6d1226"); p.line(14, 8, 16, 11, "#8a93a6", 2); }),
+  leg: part(20, 12, (p) => { p.line(2, 9, 9, 2, "#8a93a6", 2); p.line(9, 2, 17, 9, "#8a93a6", 2); p.disc(9, 3, 2, "#c41f3a"); p.box(9, 2, 1, 1, "#ffcf5a"); }),
+  tail: part(20, 12, (p) => { for (const [x, y] of [[15, 7], [10, 5]]) { p.disc(x, y, 4, "#6d1226"); p.disc(x - 1, y - 1, 3, "#c41f3a"); } p.poly([[8, 2], [2, 4], [1, 10], [5, 6]], "#aeb8c8"); p.line(1, 9, 3, 6, "#b6ff3c"); }),
+  shell: part(16, 12, (p) => { p.poly([[2, 9], [4, 3], [11, 2], [14, 8]], "#c41f3a"); p.poly([[2, 9], [14, 8], [12, 10], [4, 10]], "#2c2433"); p.line(4, 3, 10, 2, "#ff8c96"); }),
+  head: part(16, 13, (p) => { p.poly([[1, 8], [5, 2], [13, 2], [14, 9], [6, 11]], "#8a93a6"); p.line(5, 3, 12, 3, "#d5dde8"); p.line(2, 7, 7, 6, "#ff2638", 2); p.line(12, 9, 14, 11, "#19c8e8"); }),
+  gear: part(11, 11, (p) => { p.disc(5, 5, 4, "#5f5765"); p.disc(5, 5, 2, "#1c1216"); for (const [x, y] of [[4, 0], [4, 9], [0, 4], [9, 4]]) p.box(x, y, 2, 2, "#8a93a6"); }),
+  blade: part(44, 6, (p) => { p.box(2, 2, 39, 2, "#3a3a33"); p.box(34, 2, 5, 2, "#c4b884"); }),
+  fin: part(24, 20, (p) => { p.poly([[3, 17], [13, 2], [20, 2], [17, 17]], "#86794f"); p.box(8, 11, 8, 3, "#4b573a"); p.line(3, 17, 17, 17, "#8a4a2a"); }),
+  pod: part(22, 10, (p) => { p.box(3, 2, 16, 6, "#5a5d48"); p.box(3, 2, 16, 1, "#8f8a5c"); p.box(1, 3, 2, 4, "#1c1a18"); }),
+  tire: part(15, 15, (p) => { p.disc(7, 7, 6, "#1c1b19"); p.disc(7, 7, 3, "#4d5439"); p.box(7, 7, 1, 1, "#a8ab7c"); }),
+  plate: part(18, 12, (p) => { p.poly([[2, 9], [4, 2], [15, 3], [13, 10]], "#66704a"); p.box(6, 4, 5, 3, "#3d4a31"); p.line(4, 2, 15, 3, "#98a06c"); }),
 };

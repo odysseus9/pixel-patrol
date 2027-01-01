@@ -10,11 +10,13 @@ const SETTINGS = {
   jumpPower: 360,
   gravity: 840,
   hull: 3,               // hits you can take
-  fireDelay: 0.2,        // seconds between shots
+  gunDelay: 0.1,         // machine gun: seconds between rounds, each does 1 damage
+  missileDelay: 1.5,     // missile: seconds to reload
+  missileDamage: 9,
   safeTime: 1.6,         // seconds you can't be hurt after a hit
-  scorpionHealth: 2, scorpionPoints: 50,
-  giantHealth: 6, giantPoints: 150, giantsAppearAt: 500,
-  chopperHealth: 10, chopperPoints: 200,
+  scorpionHealth: 4, scorpionPoints: 50,
+  giantHealth: 12, giantPoints: 150, giantsAppearAt: 500,
+  chopperHealth: 20, chopperPoints: 200,
   firstChopper: 5,       // seconds before the first gunship
   chopperGap: [3.5, 6],  // shortest and longest quiet time between gunships
   burstRounds: 6,        // chain gun bullets per burst
@@ -76,9 +78,11 @@ function hiss(seconds, pitch, volume) {
 const SOUND = {
   jump: () => { hiss(0.35, 2600, 0.22); beep(70, 300, 0.18, "sawtooth", 0.05); },
   land: () => { hiss(0.15, 500, 0.2); beep(90, 45, 0.12, "triangle", 0.12); },
-  fire: () => beep(900, 220, 0.08, "square", 0.03),
+  gun: () => { hiss(0.04, 1900, 0.12); beep(260, 110, 0.05, "square", 0.03); },
+  missile: () => { hiss(0.6, 1100, 0.3); beep(140, 420, 0.3, "sawtooth", 0.04); },
+  noLock: () => beep(160, 150, 0.1, "square", 0.03),
   clank: () => beep(420, 260, 0.05, "triangle", 0.09),
-  boom: () => { hiss(0.4, 320, 0.4); beep(180, 35, 0.35, "sawtooth", 0.08); },
+  boom: () => { hiss(0.12, 2200, 0.3); hiss(0.8, 240, 0.6); beep(150, 28, 0.55, "sawtooth", 0.1); beep(70, 30, 0.7, "triangle", 0.18); },
   hurt: () => beep(300, 60, 0.4, "square", 0.08),
   rotor: () => beep(75, 50, 0.06, "triangle", 0.1),
   chainGun: () => { hiss(0.05, 1500, 0.25); beep(190, 90, 0.05, "square", 0.05); },
@@ -93,7 +97,8 @@ const BEST_KEY = "pixel-patrol-best-v2";
 let best = 0;
 try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch {}
 
-const held = { jump: false, fire: false };
+const held = { jump: false, gun: false, missile: false };
+const tapped = { ...held }; // remembers a press too quick to be caught by "held"
 let game = newGame("title");
 
 function newGame(mode) {
@@ -101,9 +106,10 @@ function newGame(mode) {
     mode, // "title", "playing", "paused" or "over"
     time: 0, overFor: 0, speed: SETTINGS.startSpeed, distance: 0, bonus: 0, hull: SETTINGS.hull,
     y: 0, vy: 0, safe: 0, reload: 0, shake: 0, newBest: false,
-    sinceJump: 9, jumpedAt: 0, squash: 0, gunAngle: -0.5,
+    sinceJump: 9, jumpedAt: 0, squash: 0, gunAngle: 0, gunKick: 0, rearm: 0, noLock: 0, freeze: 0,
     untilNext: 330, untilChopper: SETTINGS.firstChopper, chopper: null,
-    holes: [], blocks: [], scorpions: [], shots: [], bullets: [], casings: [], bits: [],
+    holes: [], blocks: [], scorpions: [], shots: [], missiles: [], bullets: [], casings: [],
+    bits: [], parts: [], fireballs: [], scorches: [],
   };
 }
 const score = () => Math.floor(game.distance / 15) + game.bonus;
@@ -117,11 +123,54 @@ function startGame() {
 function puff(x, y, vx, vy, life, color, size = 2, fall = 0) {
   if (game.bits.length < 420) game.bits.push({ x, y, vx, vy, life, full: life, color, size, fall });
 }
-function explode(x, y, count) {
+function sparks(x, y, count) {
   for (let i = 0; i < count; i++) {
-    puff(x + rand(-8, 8), y + rand(-6, 6), rand(-150, 150), rand(-210, 40), rand(0.3, 0.9), ["#fff0a8", "#ffb04a", "#ff5a2a", "#8f1622"][i % 4], i % 3 ? 2 : 4, 320);
-    if (i % 2) puff(x + rand(-12, 12), y, rand(-40, 30), rand(-70, -15), rand(0.6, 1.3), i % 4 ? "#3a2233" : "#5a3344", 6);
+    puff(x + rand(-8, 8), y + rand(-6, 6), rand(-190, 190), rand(-260, 40), rand(0.3, 0.9), ["#fff0a8", "#ffb04a", "#ff5a2a"][i % 3], i % 3 ? 2 : 3, 360);
   }
+}
+// A fireball swells from white-hot to red, then breaks up into smoke. "wait" staggers a chain of them.
+function fireball(x, y, r, wait = 0) {
+  const lumps = [];
+  for (let i = 0; i < 11; i++) { const a = rand(0, Math.PI * 2), d = rand(0.1, 0.75); lumps.push([Math.cos(a) * d, Math.sin(a) * d * 0.85 - 0.1, rand(0.32, 0.6), rand(0, 0.25)]); }
+  game.fireballs.push({ x, y, r, t: -wait, life: 0.62 + r / 160, lumps });
+}
+// Throws wreckage: it tumbles, trails fire, bounces on the road and burns where it lands.
+function wreck(x, y, names, power = 1) {
+  for (const name of names) {
+    game.parts.push({
+      art: PARTS[name], x: x + rand(-14, 14), y: y + rand(-10, 8), vx: rand(-130, 210) * power, vy: rand(-330, -130) * power,
+      angle: rand(0, 6), spin: rand(-16, 16), burn: rand(0.7, 2.2), down: false,
+    });
+  }
+}
+function explode(x, y, r, names, power) {
+  fireball(x, y, r);
+  for (let i = 0; i < 4; i++) fireball(x + rand(-r, r), y + rand(-r * 0.7, r * 0.3), r * rand(0.4, 0.65), 0.06 + i * 0.075);
+  sparks(x, y, Math.round(r * 1.1));
+  wreck(x, y, names, power);
+  game.shake = Math.max(game.shake, r > 34 ? 0.45 : 0.22);
+  game.freeze = r > 34 ? 0.07 : 0.035; // a split-second pause gives the blast its punch
+  SOUND.boom();
+}
+function updateWreckage(dt, move) {
+  for (const f of game.fireballs) {
+    f.t += dt;
+    f.x -= move;
+    if (f.t > f.life * 0.55 && Math.random() < dt * 30) puff(f.x + rand(-f.r, f.r) * 0.6, f.y - f.r * 0.4, rand(-20, 20), rand(-60, -25), rand(0.5, 1.1), Math.random() < 0.5 ? "#2b1828" : "#4a2f3c", 7);
+  }
+  game.fireballs = game.fireballs.filter((f) => f.t < f.life);
+  for (const q of game.parts) {
+    q.burn -= dt;
+    if (q.burn > 0 && Math.random() < dt * (q.down ? 16 : 38)) puff(q.x, q.y - 2, rand(-12, 12), rand(-50, -15), rand(0.2, 0.5), ["#ffe27a", "#ff8a2a", "#e0341c", "#3a2233"][Math.floor(Math.random() * 4)], 4);
+    if (q.down) { q.x -= move; continue; }
+    q.x += (q.vx - game.speed * 0.35) * dt; q.y += q.vy * dt; q.vy += 620 * dt; q.angle += q.spin * dt;
+    if (q.y < GROUND + 1) continue;
+    q.y = GROUND + 1;
+    if (q.vy > 110) { q.vy *= -0.42; q.vx *= 0.6; q.spin *= 0.6; sparks(q.x, GROUND - 1, 2); } else q.down = true;
+  }
+  game.parts = game.parts.filter((q) => q.x > -40 && q.x < W + 120);
+  for (const c of game.scorches) c.x -= move;
+  game.scorches = game.scorches.filter((c) => c.x > -60);
 }
 
 // ---- Things in your path ----
@@ -158,7 +207,7 @@ function updateChopper(dt, move) {
     game.untilChopper -= dt;
     if (game.untilChopper > 0) return;
     const hp = SETTINGS.chopperHealth + Math.min(8, Math.floor(score() / 1500));
-    game.chopper = { phase: "in", t: 0, x: W + 70, y: 40, tilt: 0, hp, flash: 0, fired: 0, beat: 0, aim: 0, recoil: 0, hoverX: rand(335, 375), hoverY: rand(84, 104) };
+    game.chopper = { phase: "in", t: 0, x: W + 90, y: 40, tilt: 0, hp, full: hp, flash: 0, fired: 0, beat: 0, aim: 0, recoil: 0, hoverX: rand(335, 375), hoverY: rand(84, 104) };
     return;
   }
   h.t += dt;
@@ -166,11 +215,12 @@ function updateChopper(dt, move) {
   h.recoil = Math.max(0, h.recoil - dt);
   h.beat += dt;
   if (h.beat > 0.11 && h.phase !== "fall") { h.beat = 0; SOUND.rotor(); }
-  const aimX = PLAYER_X + 36, aimY = GROUND - 14, gunX = h.x - 35, gunY = h.y + 12;
+  if (h.hp < h.full / 2 && Math.random() < dt * 30) puff(h.x + 14, h.y - 14, rand(10, 50), rand(-40, -10), rand(0.4, 0.9), Math.random() < 0.25 ? "#ff8a2a" : "#2b1828", 5);
+  const aimX = PLAYER_X + 40, aimY = GROUND - 14, gunX = h.x - 56, gunY = h.y + 14;
 
   if (h.phase === "in") {
     const t = Math.min(1, h.t / 1.15), ease = 1 - (1 - t) ** 2;
-    h.x = mix(W + 70, h.hoverX, ease);
+    h.x = mix(W + 90, h.hoverX, ease);
     h.y = mix(30, h.hoverY, ease) + Math.sin(t * Math.PI) * 34;
     h.tilt = 0.28 * (1 - t) - Math.sin(t * Math.PI) * 0.08;
     if (t === 1) { h.phase = "hover"; h.t = 0; }
@@ -188,7 +238,7 @@ function updateChopper(dt, move) {
       h.recoil = 0.05;
       const a = Math.atan2(aimY - gunY, aimX - gunX) + rand(-0.05, 0.05);
       game.bullets.push({ x: gunX, y: gunY, vx: Math.cos(a) * 390, vy: Math.sin(a) * 390 });
-      game.casings.push({ x: h.x - 27, y: h.y + 13, vx: rand(20, 90), vy: rand(-90, -20), spin: Math.random() * 4, landed: false });
+      game.casings.push({ x: h.x - 46, y: h.y + 15, vx: rand(20, 90), vy: rand(-90, -20), spin: Math.random() * 4, landed: false });
       SOUND.chainGun();
     }
     if (h.t >= 2.9) { h.phase = "out"; h.t = 0; h.aim = 0; h.fromX = h.x; h.fromY = h.y; }
@@ -197,7 +247,7 @@ function updateChopper(dt, move) {
     h.x = h.fromX - 480 * t * t;
     h.y = h.fromY + Math.sin(Math.min(1, t * 1.6) * Math.PI) * 10 - 95 * t * t;
     h.tilt = mix(h.tilt, 0.24, dt * 4);
-    if (h.x < -80) retireChopper();
+    if (h.x < -95) retireChopper();
   } else { // "fall": shot down, trailing smoke until it hits the road
     h.x -= move * 0.55;
     h.vy += 260 * dt;
@@ -205,7 +255,11 @@ function updateChopper(dt, move) {
     h.tilt += dt * 0.5;
     if (Math.random() < 0.5) puff(h.x + rand(-10, 10), h.y - 6, rand(-20, 20), -50, 0.9, "#3a2233", 7);
     if (Math.random() < 0.4) puff(h.x + rand(-14, 14), h.y, rand(-20, 20), -30, 0.4, "#ff8a2a", 4);
-    if (h.y > GROUND - 14) { explode(h.x, GROUND - 14, 60); game.shake = 0.35; SOUND.boom(); retireChopper(); }
+    if (h.y > GROUND - 14) {
+      explode(h.x, GROUND - 16, 46, ["blade", "blade", "fin", "pod", "tire", "tire", "gear", "gear"], 1.15);
+      game.scorches.push({ x: h.x, w: 74 });
+      retireChopper();
+    }
   }
 }
 function retireChopper() {
@@ -217,8 +271,10 @@ function takeHit() {
   game.hull--;
   game.safe = SETTINGS.safeTime;
   game.shake = 0.3;
-  explode(PLAYER_X + 34, GROUND - game.y - 14, 22);
+  sparks(PLAYER_X + 40, GROUND - game.y - 14, 26);
+  fireball(PLAYER_X + 44, GROUND - game.y - 16, 13);
   if (game.hull > 0) return SOUND.hurt();
+  explode(PLAYER_X + 40, GROUND - game.y - 14, 38, ["tire", "tire", "tire", "plate", "plate", "plate", "gear"]);
   game.mode = "over";
   SOUND.over();
   if (score() > best) {
@@ -238,28 +294,119 @@ function launch(power) {
   }
 }
 
-const gunMount = () => [PLAYER_X + 32, GROUND - game.y - 32];
+const gunMount = () => [PLAYER_X + 42, GROUND - game.y - 32];
+const podMount = () => [PLAYER_X + 31, GROUND - game.y - 38];
+
+// X: machine gun. One gun, one target: the nearest ground enemy first, otherwise the gunship.
+// Z: surface-to-air missile. Needs a gunship to lock on to, then steers itself.
+function updateWeapons(dt) {
+  const h = game.chopper, gunship = h && h.phase !== "fall" && h.x < W + 40 && h.x > PLAYER_X + 20 ? h : null;
+  const [gx, gy] = gunMount();
+  const ground = game.scorpions.filter((e) => e.hp > 0 && e.x < W - 10 && e.x + e.w * 0.3 > gx + 20).sort((a, b) => a.x - b.x)[0];
+  let want = 0;
+  if (ground) want = Math.atan2(GROUND - 20 * ground.size - gy, ground.x + ground.w * 0.4 - gx);
+  else if (gunship) want = Math.atan2(gunship.y + 4 - gy, gunship.x - 8 - gx);
+  game.gunAngle = mix(game.gunAngle, want, Math.min(1, dt * 16));
+  game.reload = Math.max(0, game.reload - dt);
+  if ((held.gun || tapped.gun) && game.reload === 0) {
+    const a = game.gunAngle + rand(-0.02, 0.02), c = Math.cos(a), n = Math.sin(a);
+    game.reload = SETTINGS.gunDelay;
+    game.gunKick = 0.05;
+    game.shots.push({ x: gx + c * 28, y: gy + n * 28, vx: c * 560, vy: n * 560 });
+    game.casings.push({ x: gx - 2, y: gy, vx: rand(-90, -30), vy: rand(-130, -70), spin: Math.random() * 4, landed: false, small: true });
+    SOUND.gun();
+  }
+  if ((held.missile || tapped.missile) && game.rearm === 0) {
+    if (gunship) {
+      const [px, py] = podMount();
+      game.rearm = SETTINGS.missileDelay;
+      game.missiles.push({ x: px + 8, y: py - 6, angle: -1.05, speed: 170, t: 0, target: gunship });
+      for (let i = 0; i < 10; i++) puff(px - 8, py + 3, rand(-120, -30), rand(0, 50), rand(0.3, 0.7), i % 2 ? "#c9b8b0" : "#8d7a80", 5);
+      SOUND.missile();
+    } else {
+      if (game.noLock === 0) SOUND.noLock();
+      game.noLock = 0.7;
+      held.missile = false;
+    }
+  }
+
+  for (const s of game.shots) {
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    if (s.y > GROUND) { s.gone = true; puff(s.x, GROUND, rand(-30, 30), rand(-80, -30), 0.25, "#d9a071", 2, 300); continue; }
+    const e = game.scorpions.find((e) => e.hp > 0 && s.x + 6 > e.x + 6 * e.size && s.x < e.x + e.w - 8 && s.y > GROUND - 46 * e.size);
+    if (e) {
+      s.gone = true;
+      e.hp--;
+      e.flash = 0.04;
+      for (let i = 0; i < 3; i++) puff(s.x + 4, s.y, rand(-90, 20), rand(-90, 40), 0.25, i % 2 ? "#3ff2ff" : "#ffb04a", 2, 200);
+      if (e.hp > 0) { SOUND.clank(); continue; }
+      const giant = e.size > 1, limbs = ["claw", "claw", "leg", "leg", "leg", "tail", "shell", "head", "gear"];
+      game.bonus += giant ? SETTINGS.giantPoints : SETTINGS.scorpionPoints;
+      game.scorches.push({ x: e.x + e.w / 2, w: 44 * e.size });
+      explode(e.x + e.w / 2, GROUND - 20 * e.size, giant ? 44 : 27, giant ? [...limbs, ...limbs] : limbs, giant ? 1.2 : 1);
+    } else if (gunship && Math.abs(s.x - gunship.x) < 52 && Math.abs(s.y - gunship.y - 2) < 15) {
+      s.gone = true;
+      for (let i = 0; i < 2; i++) puff(s.x, s.y, rand(-80, 40), rand(-60, 60), 0.25, "#ffb04a");
+      hurtGunship(gunship, 1);
+    }
+  }
+
+  for (const m of game.missiles) {
+    m.t += dt;
+    m.speed = Math.min(430, m.speed + 420 * dt);
+    const alive = game.chopper === m.target && m.target.phase !== "fall";
+    if (alive && m.t > 0.12) {
+      const aim = Math.atan2(m.target.y - m.y, m.target.x - m.x);
+      let turn = aim - m.angle;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn)); // the short way round
+      m.angle += Math.max(-7 * dt, Math.min(7 * dt, turn));
+    }
+    m.x += Math.cos(m.angle) * m.speed * dt; m.y += Math.sin(m.angle) * m.speed * dt;
+    puff(m.x - Math.cos(m.angle) * 9, m.y - Math.sin(m.angle) * 9, rand(-14, 14), rand(-10, 10), rand(0.35, 0.8), ["#e8dcd0", "#a8949a", "#ff8a2a"][Math.floor(Math.random() * 3)], 4);
+    if (alive && Math.abs(m.x - m.target.x) < 48 && Math.abs(m.y - m.target.y) < 16) {
+      m.gone = true;
+      fireball(m.x, m.y, 17);
+      sparks(m.x, m.y, 14);
+      hurtGunship(m.target, SETTINGS.missileDamage);
+      SOUND.clank();
+    } else if (m.y > GROUND) { m.gone = true; fireball(m.x, GROUND - 4, 12); }
+  }
+  game.missiles = game.missiles.filter((m) => !m.gone && m.t < 3 && m.x < W + 60 && m.x > -60 && m.y > -60);
+}
+function hurtGunship(h, damage) {
+  if (h.phase === "fall") return;
+  h.hp -= damage;
+  h.flash = 0.05;
+  if (h.hp > 0) return SOUND.clank();
+  h.phase = "fall"; h.vy = -40; h.aim = 0;
+  game.bonus += SETTINGS.chopperPoints;
+  explode(h.x, h.y, 30, ["blade", "pod", "gear"], 0.8);
+}
 
 function update(dt) {
   if (game.mode === "paused") return;
+  if (game.freeze > 0) { game.freeze -= dt; return; }
   game.time += dt;
   game.shake = Math.max(0, game.shake - dt);
   for (const b of game.bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vy += b.fall * dt; b.life -= dt; }
   game.bits = game.bits.filter((b) => b.life > 0);
 
   if (game.mode === "title") { game.distance += 70 * dt; return; }
-  if (game.mode === "over") { game.overFor += dt; return; }
+  if (game.mode === "over") { game.overFor += dt; updateWreckage(dt, 0); return; }
 
   const move = game.speed * dt;
   game.speed = Math.min(SETTINGS.topSpeed, game.speed + SETTINGS.speedGain * dt);
   game.distance += move;
   game.safe = Math.max(0, game.safe - dt);
-  game.reload = Math.max(0, game.reload - dt);
   game.squash = Math.max(0, game.squash - dt);
   game.sinceJump += dt;
+  game.rearm = Math.max(0, game.rearm - dt);
+  game.noLock = Math.max(0, game.noLock - dt);
+  game.gunKick = Math.max(0, game.gunKick - dt);
+  updateWreckage(dt, move);
 
   // Jumping
-  if (held.jump && game.y === 0) launch(SETTINGS.jumpPower);
+  if ((held.jump || tapped.jump) && game.y === 0) launch(SETTINGS.jumpPower);
   const wasUp = game.y > 0;
   game.y += game.vy * dt;
   game.vy -= SETTINGS.gravity * dt;
@@ -268,7 +415,7 @@ function update(dt) {
     if (wasUp) {
       game.squash = 0.16;
       SOUND.land();
-      for (let i = 0; i < 12; i++) puff(PLAYER_X + rand(4, 62), GROUND, rand(-90, 50), rand(-45, -5), rand(0.2, 0.5), i % 2 ? "#d9a071" : "#8a5a55", 3);
+      for (let i = 0; i < 12; i++) puff(PLAYER_X + rand(6, 74), GROUND, rand(-90, 50), rand(-45, -5), rand(0.2, 0.5), i % 2 ? "#d9a071" : "#8a5a55", 3);
     }
   }
   if (game.y > 34 && game.vy > 0 && Math.random() < 0.3) puff(PLAYER_X + PISTONS[Math.floor(Math.random() * 3)], GROUND - game.y - 4, rand(-40, 0), 60, 0.25, "#bff8ff", 2);
@@ -283,50 +430,8 @@ function update(dt) {
   }
   updateChopper(dt, move);
 
-  // Firing: the cannon shoots ahead, and the roof gun tracks any gunship by itself
-  const h = game.chopper, target = h && h.phase !== "fall" && h.x < W + 30 && h.x > PLAYER_X + 20 ? h : null;
-  const [mx, my] = gunMount();
-  const want = target ? Math.atan2(target.y - my, target.x - mx) : -0.5;
-  game.gunAngle = mix(game.gunAngle, want, Math.min(1, dt * 14));
-  if (held.fire && game.reload === 0) {
-    game.reload = SETTINGS.fireDelay;
-    game.shots.push({ x: PLAYER_X + 66, y: GROUND - game.y - 27, vx: 460, vy: 0 });
-    puff(PLAYER_X + 70, GROUND - game.y - 26, 60, 0, 0.06, "#fff0a8", 6);
-    if (target) {
-      const a = game.gunAngle;
-      game.shots.push({ x: mx + Math.cos(a) * 16, y: my + Math.sin(a) * 16, vx: Math.cos(a) * 520, vy: Math.sin(a) * 520, air: true });
-    }
-    SOUND.fire();
-  }
-  for (const s of game.shots) { s.x += s.vx * dt; s.y += s.vy * dt; }
-
-  // Your shots landing
-  for (const s of game.shots) {
-    if (s.air) {
-      if (!target || Math.abs(s.x - target.x) > 34 || Math.abs(s.y - target.y) > 18) continue;
-      s.gone = true;
-      target.hp--;
-      target.flash = 0.06;
-      for (let i = 0; i < 3; i++) puff(s.x, s.y, rand(-80, 40), rand(-60, 60), 0.25, "#ffb04a");
-      if (target.hp > 0) { SOUND.clank(); continue; }
-      if (target.phase === "fall") continue;
-      target.phase = "fall"; target.vy = -40; target.aim = 0;
-      game.bonus += SETTINGS.chopperPoints;
-      explode(target.x, target.y, 30);
-      SOUND.boom();
-      continue;
-    }
-    const e = game.scorpions.find((e) => e.hp > 0 && s.x + 6 > e.x + 6 * e.size && s.x < e.x + e.w - 8 && s.y > GROUND - 46 * e.size);
-    if (!e) continue;
-    s.gone = true;
-    e.hp--;
-    e.flash = 0.06;
-    for (let i = 0; i < 4; i++) puff(s.x + 4, s.y, rand(-90, 20), rand(-90, 40), 0.25, i % 2 ? "#3ff2ff" : "#ffb04a", 2, 200);
-    if (e.hp > 0) { SOUND.clank(); continue; }
-    game.bonus += e.size > 1 ? SETTINGS.giantPoints : SETTINGS.scorpionPoints;
-    explode(e.x + e.w / 2, GROUND - 20 * e.size, 24 * e.size);
-    SOUND.boom();
-  }
+  updateWeapons(dt);
+  tapped.jump = tapped.gun = tapped.missile = false;
 
   // Chain gun rounds and their spent casings
   for (const b of game.bullets) {
@@ -345,8 +450,8 @@ function update(dt) {
 
   // Things hitting you (boxes are smaller than the art, in your favor)
   if (game.safe === 0) {
-    const left = PLAYER_X + 12, right = PLAYER_X + 56, top = GROUND - game.y - 29, bottom = GROUND - game.y - 3;
-    const fell = game.y === 0 && game.holes.some((c) => PLAYER_X + 36 > c.x + 5 && PLAYER_X + 30 < c.x + c.w - 5);
+    const left = PLAYER_X + 14, right = PLAYER_X + 62, top = GROUND - game.y - 30, bottom = GROUND - game.y - 3;
+    const fell = game.y === 0 && game.holes.some((c) => PLAYER_X + 42 > c.x + 5 && PLAYER_X + 36 < c.x + c.w - 5);
     const crashed = game.blocks.some((b) => b.x + 9 < right && b.x + b.w - 9 > left && game.y < b.h - 9);
     const bitten = game.scorpions.some((e) => e.hp > 0 && e.x + 10 < right && e.x + e.w - 20 * e.size > left && game.y < e.tall);
     const round = game.bullets.find((b) => !b.gone && b.x > left && b.x < right && b.y > top && b.y < bottom);
@@ -355,7 +460,7 @@ function update(dt) {
     if (fell || crashed || bitten || round) takeHit();
   }
 
-  game.shots = game.shots.filter((s) => !s.gone && s.x < W + 10 && s.y > -10);
+  game.shots = game.shots.filter((s) => !s.gone && s.x < W + 10 && s.y > -10 && s.y < H);
   game.bullets = game.bullets.filter((b) => !b.gone && b.x > -10);
   game.casings = game.casings.filter((c) => c.x > -5);
   for (const list of ["holes", "blocks", "scorpions"]) game[list] = game[list].filter((t) => t.x + t.w > -20 && t.hp !== 0);
@@ -395,7 +500,7 @@ function flames(x, y, w, h) {
 }
 
 // Jump pistons: chrome rods that shove the scout off the road, then snap back into the hull.
-const PISTONS = [18, 35, 51], PISTON_REACH = 36;
+const PISTONS = [22, 40, 58], PISTON_REACH = 36;
 function drawPistons(bodyY) {
   const reached = game.sinceJump > 0.02 && game.y >= PISTON_REACH;
   if (reached && game.pistonPeak === undefined) game.pistonPeak = game.sinceJump;
@@ -421,46 +526,96 @@ function drawScout() {
   const air = game.y > 0, y = GROUND - game.y;
   const squash = game.squash > 0 ? Math.round(Math.sin((game.squash / 0.16) * Math.PI) * 4) : 0;
   const bump = !air && Math.floor(game.distance / 14) % 5 === 0 ? 1 : 0;
-  const bodyY = y - 8 + squash - bump, tilt = air ? (game.vy > 0 ? 0.1 : -0.05) : 0;
+  const bodyY = y - 8 + squash - bump, tilt = air ? (game.vy > 0 ? 0.09 : -0.05) : 0;
   drawPistons(bodyY);
+  // Missile launcher on the turret roof: two tubes that raise to fire
+  const [px] = podMount(), py = bodyY - 31, up = game.chopper && game.chopper.phase !== "fall" ? -0.5 : -0.12, pc = Math.cos(up), pn = Math.sin(up);
+  for (const dy of [3, -2]) {
+    view.line(px - pc * 9, py + dy - pn * 9, px + pc * 9, py + dy + pn * 9, "#0d0812", 6);
+    view.line(px - pc * 8, py + dy - pn * 8, px + pc * 8, py + dy + pn * 8, dy > 0 ? "#4b573a" : "#66704a", 4);
+    if (game.rearm < (dy > 0 ? 0.1 : SETTINGS.missileDelay / 2)) box(px + pc * 9 - 1, py + dy + pn * 9 - 1, 3, 3, "#ffb52e");
+  }
+  // Machine gun with a slotted barrel jacket
+  const mx = PLAYER_X + 44, my = bodyY - 24, a = game.gunAngle, c = Math.cos(a), n = Math.sin(a), k = game.gunKick > 0 ? 2 : 0;
+  view.line(mx, my, mx + c * (26 - k), my + n * (26 - k), "#0d0812", 4);
+  view.line(mx, my, mx + c * (25 - k), my + n * (25 - k), "#77785f", 2);
+  view.line(mx + c * 4, my + n * 4, mx + c * 15, my + n * 15, "#2a3024", 4);
+  for (let i = 6; i < 15; i += 3) box(mx + c * i, my + n * i - 1, 1, 2, "#77785f");
+  if (game.gunKick > 0.02) { view.disc(mx + c * 30, my + n * 30, 4, "#ff8a2a"); view.line(mx + c * 27, my + n * 27, mx + c * 37, my + n * 37, "#fff6c8", 2); }
+  if (tilt) stampTilted(ctx, SCOUT, PLAYER_X, bodyY - SCOUT_FLOOR, tilt); else stamp(SCOUT, PLAYER_X, bodyY - SCOUT_FLOOR);
   const turn = Math.floor(game.distance / 4) % 3;
-  [3, 18, 37, 52].forEach((wx, i) => stamp(WHEELS[turn], PLAYER_X + wx, y - 14 + (air ? 3 : 0) + (air ? (1.5 - i) * tilt * 14 : 0)));
-  if (tilt) stampTilted(ctx, SCOUT, PLAYER_X, bodyY - 28, tilt); else stamp(SCOUT, PLAYER_X, bodyY - 28);
-  // Neon light spilling onto the road, and the exhaust glow
-  if (!air) { ctx.globalAlpha = 0.35; box(PLAYER_X + 4, GROUND + 1, 60, 2, "#19c8e8"); ctx.globalAlpha = 1; }
-  box(PLAYER_X - 3 - (Math.floor(game.time * 30) % 3) * 2, bodyY - 8, 5, 2, "#ff2e88");
-  // Roof gun
-  const mx = PLAYER_X + 32, my = bodyY - 24, a = game.gunAngle;
-  view.line(mx, my, mx + Math.cos(a) * 16, my + Math.sin(a) * 16, "#0d0812", 4);
-  view.line(mx, my, mx + Math.cos(a) * 15, my + Math.sin(a) * 15, "#8fa8ba", 2);
-  view.disc(mx, my, 4, "#0d0812"); view.disc(mx, my, 3, "#55697d"); box(mx - 1, my - 1, 2, 2, "#3ff2ff");
+  WHEEL_X.forEach((wx, i) => stamp(WHEELS[turn], PLAYER_X + wx - 9, y - 17 + (air ? 3 + (1.5 - i) * tilt * 17 : 0)));
 }
 function drawChopper(h) {
-  const gunX = h.x - 35, gunY = h.y + 12;
+  const gunX = h.x - 56, gunY = h.y + 14;
   if (h.aim > 0 && Math.floor(h.t * 24) % 2) {
-    const tx = PLAYER_X + 36, ty = GROUND - 14;
+    const tx = PLAYER_X + 40, ty = GROUND - 14;
     for (let i = 0; i < 1; i += 0.02) box(mix(gunX, tx, i), mix(gunY, ty, i), 1, 1, "#ff2638");
     box(tx - 4, ty, 9, 1, "#ff2638"); box(tx, ty - 4, 1, 9, "#ff2638");
   }
   // Chain gun: three spinning barrels slung under the nose
-  const a = Math.atan2(GROUND - 14 - gunY, PLAYER_X + 36 - gunX), kick = h.recoil > 0 ? 2 : 0;
-  const bx = h.x - 33 + kick, by = h.y + 11, ex = bx + Math.cos(a) * 15, ey = by + Math.sin(a) * 15;
+  const a = Math.atan2(GROUND - 14 - gunY, PLAYER_X + 40 - gunX), kick = h.recoil > 0 ? 2 : 0;
+  const bx = h.x - 54 + kick, by = h.y + 14 + 54 * h.tilt, ex = bx + Math.cos(a) * 15, ey = by + Math.sin(a) * 15;
   view.line(bx, by, ex, ey, "#0d0812", 6);
   view.line(bx, by, ex, ey, Math.floor(game.time * 30) % 2 ? "#8d8799" : "#5f5765", 3);
   view.line(bx, by - 1, ex, ey - 1, "#d6cfdb", 1);
   if (h.recoil > 0) { view.disc(ex - 3, ey + 2, 6, "#ff8a2a"); view.disc(ex - 2, ey + 1, 3, "#fff6c8"); }
-  stampTilted(ctx, h.flash > 0 ? CHOPPER_HIT : CHOPPER, h.x - 56, h.y - 24, h.tilt);
+  stampTilted(ctx, CHOPPER, h.x - 73, h.y - 26, h.tilt);
+  if (h.flash > 0) { ctx.globalAlpha = 0.3; stampTilted(ctx, CHOPPER_HIT, h.x - 73, h.y - 26, h.tilt); ctx.globalAlpha = 1; }
   // Rotors: blades sweep round, with a faint blur behind them
-  const hubX = h.x - 3, hubY = h.y - 22, spin = game.time * (h.phase === "fall" ? 12 : 38), lean = -h.tilt;
-  ctx.globalAlpha = 0.22; view.line(hubX - 54, hubY - 54 * lean, hubX + 54, hubY + 54 * lean, "#f3e2c0", 2); ctx.globalAlpha = 1;
-  for (const k of [0, Math.PI / 2]) {
-    const r = Math.cos(spin + k) * 54;
-    view.line(hubX - r, hubY - r * lean, hubX + r, hubY + r * lean, "#1c1414", 2);
+  const hubX = h.x - 6, hubY = h.y - 25, spin = game.time * (h.phase === "fall" ? 10 : 31), lean = -h.tilt;
+  ctx.globalAlpha = 0.2; view.line(hubX - 66, hubY - 66 * lean, hubX + 66, hubY + 66 * lean, "#f3e2c0", 2); ctx.globalAlpha = 1;
+  for (let k = 0; k < 5; k++) { // five drooping blades
+    const r = Math.cos(spin + (k * Math.PI * 2) / 5) * 66;
+    view.line(hubX, hubY, hubX + r, hubY + r * lean + Math.abs(r) * 0.04, "#1c1a18", 2);
+    box(hubX + r - 1, hubY + r * lean + Math.abs(r) * 0.04, 3, 2, "#c4b884");
   }
-  box(hubX - 4, hubY - 1, 9, 3, "#1c1414");
-  const tx = h.x + 50, ty = h.y - 15 - 50 * h.tilt, tr = 9;
-  view.line(tx - Math.cos(spin) * tr, ty - Math.sin(spin) * tr, tx + Math.cos(spin) * tr, ty + Math.sin(spin) * tr, "#1c1414", 2);
-  view.line(tx + Math.sin(spin) * tr, ty - Math.cos(spin) * tr, tx - Math.sin(spin) * tr, ty + Math.cos(spin) * tr, "#1c1414", 2);
+  box(hubX - 5, hubY - 1, 11, 4, "#1c1a18");
+  const tx = h.x + 62, ty = h.y - 18 - 62 * h.tilt, tr = 11;
+  for (let k = 0; k < 3; k++) { const a = spin + (k * Math.PI * 2) / 3; view.line(tx, ty, tx + Math.cos(a) * tr, ty + Math.sin(a) * tr, "#1c1a18", 2); }
+}
+function drawFireball(f) {
+  if (f.t < 0) return;
+  const t = f.t / f.life, swell = f.r * (0.45 + 0.75 * Math.sqrt(t));
+  if (t < 0.09) { // ignition: a jagged burst of white-hot spikes, different for every blast
+    for (const [color, size] of [["#ff8a2a", 1.5], ["#ffe27a", 1.15], ["#ffffff", 0.7]]) {
+      view.poly(f.lumps.flatMap(([, , lr], i) => [[lr * 2.1, i], [0.5, i + 0.5]]).map(([d, i]) => {
+        const a = (i / f.lumps.length) * Math.PI * 2;
+        return [f.x + Math.cos(a) * d * f.r * size, f.y + Math.sin(a) * d * f.r * size * 0.85];
+      }), color);
+    }
+    return;
+  }
+  // Layers from the outside in; each fades away before the one behind it, leaving smoke
+  for (const [color, size, until] of [["#3a2233", 1.12, 1], ["#a3241c", 1, 0.82], ["#ff5a2a", 0.84, 0.68], ["#ffa03c", 0.64, 0.52], ["#fff0a8", 0.4, 0.36]]) {
+    if (t > until) continue;
+    const shrink = 1 - Math.max(0, t / until - 0.55) * 1.6;
+    for (const [lx, ly, lr, late] of f.lumps) {
+      const r = swell * lr * size * Math.max(0, shrink - late * t);
+      if (r >= 1) view.disc(f.x + lx * swell, f.y + ly * swell - t * f.r * 0.7, r, color);
+    }
+  }
+  if (t < 0.4 && f.r > 20) { // shock wave racing along the road
+    const reach = f.r * (0.8 + t * 5);
+    ctx.globalAlpha = 0.6 - t * 1.4;
+    for (const side of [-1, 1]) box(f.x + side * reach - 5, GROUND - 3, 10, 3, "#ffe9c9");
+    ctx.globalAlpha = 1;
+  }
+}
+function drawPart(q) {
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(Math.round(q.x), Math.round(q.y - (q.down ? 3 : 0)));
+  ctx.rotate((Math.round((q.angle / Math.PI) * 8) * Math.PI) / 8);
+  ctx.drawImage(q.art.canvas, -Math.round(q.art.w / 2), -Math.round(q.art.h / 2));
+  ctx.restore();
+}
+function drawMissile(m) {
+  const c = Math.cos(m.angle), n = Math.sin(m.angle);
+  view.line(m.x - c * 8, m.y - n * 8, m.x + c * 8, m.y + n * 8, "#0d0812", 5);
+  view.line(m.x - c * 7, m.y - n * 7, m.x + c * 6, m.y + n * 6, "#d8d4c0", 3);
+  box(m.x + c * 7 - 1, m.y + n * 7 - 1, 3, 3, "#ff2638");
+  view.disc(m.x - c * 11, m.y - n * 11, 3, "#ff8a2a"); view.disc(m.x - c * 10, m.y - n * 10, 1.5, "#fff6c8");
 }
 
 function draw() {
@@ -482,6 +637,9 @@ function draw() {
   ctx.drawImage(ROAD.canvas, 0, GROUND, 960, H - GROUND, -Math.floor(game.distance % 960), GROUND, 960, H - GROUND);
   ctx.drawImage(ROAD.canvas, 0, GROUND, 960, H - GROUND, 960 - Math.floor(game.distance % 960), GROUND, 960, H - GROUND);
 
+  for (const c of game.scorches) {
+    ctx.globalAlpha = 0.55; box(c.x - c.w / 2, GROUND + 2, c.w, 3, "#0d0812"); box(c.x - c.w * 0.35, GROUND + 5, c.w * 0.7, 3, "#0d0812"); ctx.globalAlpha = 1;
+  }
   for (const c of game.holes) stamp(c.art, c.x - 10, GROUND - 10);
   for (const b of game.blocks) {
     if (b.kind === "car") flames(b.x + 14, GROUND - 12, 36, 34);
@@ -489,23 +647,27 @@ function draw() {
     if (b.kind === "car") { flames(b.x + 20, GROUND - 14, 12, 14); flames(b.x + 46, GROUND - 9, 10, 12); }
   }
   for (const e of game.scorpions) {
-    const set = e.flash > 0 ? SCORPIONS_HIT : SCORPIONS, pic = set[e.size][Math.floor(e.steps) % STRIDES];
+    const pose = Math.floor(e.steps) % STRIDES, pic = SCORPIONS[e.size][pose];
     stamp(pic, e.x, GROUND - pic.h + 2);
+    if (e.flash > 0) { ctx.globalAlpha = 0.45; stamp(SCORPIONS_HIT[e.size][pose], e.x, GROUND - pic.h + 2); ctx.globalAlpha = 1; }
   }
   for (const c of game.casings) {
     const flat = Math.floor(c.spin) % 2;
+    if (c.small) { box(c.x, c.y, flat ? 3 : 1, flat ? 1 : 3, "#ffd75a"); continue; }
     box(c.x, c.y, flat ? 4 : 2, flat ? 2 : 4, "#8a5a1c"); box(c.x, c.y, flat ? 3 : 1, flat ? 1 : 3, "#ffd75a");
   }
   if (game.chopper) drawChopper(game.chopper);
   for (const s of game.shots) {
-    const color = s.air ? "#3ff2ff" : "#ffe066", tail = s.air ? "#1785a8" : "#ff8c42";
-    view.line(s.x - s.vx * 0.02, s.y - s.vy * 0.02, s.x, s.y, tail, 2);
-    view.line(s.x, s.y, s.x + s.vx * 0.012, s.y + s.vy * 0.012, color, 2);
+    view.line(s.x - s.vx * 0.022, s.y - s.vy * 0.022, s.x, s.y, "#ff8c42", 1);
+    view.line(s.x - s.vx * 0.008, s.y - s.vy * 0.008, s.x, s.y, "#fff0a8", 2);
   }
+  for (const m of game.missiles) drawMissile(m);
   for (const b of game.bullets) { view.line(b.x - b.vx * 0.035, b.y - b.vy * 0.035, b.x, b.y, "#ff5a2a", 2); box(b.x - 1, b.y - 1, 3, 3, "#fff6c8"); }
 
   const wrecked = game.mode === "over";
   if (!wrecked && !(game.safe > 0 && Math.floor(game.time * 14) % 2)) drawScout();
+  for (const q of game.parts) drawPart(q);
+  for (const f of game.fireballs) drawFireball(f);
   for (const b of game.bits) {
     const size = Math.max(1, Math.round(b.size * (0.4 + 0.6 * (b.life / b.full))));
     box(b.x - size / 2, b.y - size / 2, size, size, b.color);
@@ -515,7 +677,13 @@ function draw() {
     text("SCORE " + String(score()).padStart(5, "0"), 10, 9, 3);
     text("BEST " + String(Math.max(best, score())).padStart(5, "0"), W - 10, 9, 2, "#ffd166", "right");
     for (let i = 0; i < SETTINGS.hull; i++) box(W - 22 - i * 15, 23, 12, 6, i < game.hull ? "#3ff2ff" : "#4d1f5c");
-    if (muted) text("MUTED", 10, 30, 2, "#ffd166");
+    // Missile status: fills while reloading, turns red when there is nothing to lock on to
+    const ready = game.rearm === 0, lock = game.chopper && game.chopper.phase !== "fall";
+    text("SAM", 10, 30, 2, game.noLock > 0 ? "#ff4d5e" : "#fff4d6");
+    box(38, 31, 46, 8, "#2b1233"); box(39, 32, 44 * (1 - game.rearm / SETTINGS.missileDelay), 6, ready ? (lock ? "#b6ff3c" : "#8a9a6a") : "#ff8a2a");
+    if (game.noLock > 0) text("NO TARGET", 90, 30, 2, "#ff4d5e");
+    else if (ready && lock && Math.floor(game.time * 6) % 2) text("LOCKED", 90, 30, 2, "#b6ff3c");
+    if (muted) text("MUTED", 10, 46, 2, "#ffd166");
   }
   const flash = Math.floor(game.time * 2.5) % 2 === 0;
   if (game.mode === "title") {
@@ -533,16 +701,16 @@ function draw() {
 }
 
 // ---------- Controls ----------
-const KEYS = { Space: "jump", ArrowUp: "jump", KeyW: "jump", KeyX: "fire", KeyF: "fire", ArrowRight: "fire" };
+const KEYS = { Space: "jump", ArrowUp: "jump", KeyW: "jump", KeyX: "gun", ArrowRight: "gun", KeyZ: "missile" };
 
 function press(action) {
   wakeAudio();
   if (game.mode === "title" || (game.mode === "over" && game.overFor > 0.8)) return startGame();
   if (game.mode === "paused") { game.mode = "playing"; return; }
-  held[action] = true;
+  held[action] = tapped[action] = true;
 }
 function pause() {
-  held.jump = held.fire = false;
+  held.jump = held.gun = held.missile = false;
   if (game.mode === "playing") game.mode = "paused";
 }
 
@@ -555,10 +723,10 @@ addEventListener("keydown", (e) => {
 });
 addEventListener("keyup", (e) => { if (KEYS[e.code]) held[KEYS[e.code]] = false; });
 
-// Touch or mouse: left half jumps, right half fires. Each finger is tracked separately.
+// Touch or mouse: left half jumps, lower right fires the gun, upper right fires a missile. Each finger is tracked separately.
 const fingers = new Map();
 addEventListener("pointerdown", (e) => {
-  const action = e.clientX < innerWidth / 2 ? "jump" : "fire";
+  const action = e.clientX < innerWidth / 2 ? "jump" : e.clientY < innerHeight / 2 ? "missile" : "gun";
   fingers.set(e.pointerId, action);
   press(action);
 });
