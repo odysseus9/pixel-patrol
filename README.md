@@ -2,7 +2,7 @@
 
 An 8-bit arcade game built with Claude, one request at a time.
 
-Drive a lone cyberpunk scout vehicle through a burned-out city at sunset. Jump the trenches and wrecks, shoot the cyborg scorpions, and bring down the gunships before they bring you down.
+Drive a lone armored scout vehicle through a burned-out city at sunset. Jump the trenches and wrecks, shoot the cyborg scorpions, and bring down the gunships before they bring you down.
 
 **Play it:** https://odysseus9.github.io/pixel-patrol/
 
@@ -11,13 +11,15 @@ Drive a lone cyberpunk scout vehicle through a burned-out city at sunset. Jump t
 | Action | Keyboard | Phone |
 | --- | --- | --- |
 | Jump | Space, W or Up | Tap the left half |
-| Fire | X, F or Right (hold for rapid fire) | Tap the right half |
+| Machine gun: ground and air | X or Right (hold) | Hold the lower right |
+| Missile: air only | Z | Tap the upper right |
 | Pause | P | |
 | Mute | M | |
 
 ## How to survive
 
-- The roof gun aims at gunships by itself. Hold fire whenever one is on screen.
+- The machine gun aims itself: nearest scorpion first, gunship if the road is clear.
+- Save missiles for gunships. They need a target to lock on to and take time to reload.
 - A red beam means the gunship is about to shoot. Jump as the burst arrives.
 - Small scorpions can be jumped or shot. Giants can only be shot.
 
