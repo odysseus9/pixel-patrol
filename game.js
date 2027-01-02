@@ -1,5 +1,5 @@
-// Pixel Patrol rules. Sections: settings, font, sound, game rules, drawing, controls, main loop.
-// The pictures are in art.js. Radio calls and portraits are in radio.js.
+// Pixel Patrol rules. Sections: settings, font, game rules, drawing, controls, main loop.
+// The pictures are in art.js, music and effects in sound.js, radio calls and portraits in radio.js.
 "use strict";
 
 // ---------- Settings: change these numbers to change how the game feels ----------
@@ -45,68 +45,6 @@ const FONT = {
   ".": "00002", ",": "00024", "'": "22000", "?": "61202", "+": "02720",
 };
 
-// ---------- Sound: made from simple beeps and static, no audio files ----------
-let audio = null, speaker = null, muted = false;
-function wakeAudio() {
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!audio && Ctx) {
-    audio = new Ctx();
-    speaker = audio.createGain(); // one volume knob, turned down while the radio talks
-    speaker.connect(audio.destination);
-  }
-  loadClips();
-  if (audio && audio.state === "suspended") audio.resume();
-}
-function beep(from, to, seconds, type = "square", volume = 0.06, delay = 0) {
-  if (!audio || muted) return;
-  const t = audio.currentTime + delay, osc = audio.createOscillator(), gain = audio.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(from, t);
-  osc.frequency.exponentialRampToValueAtTime(to, t + seconds);
-  gain.gain.setValueAtTime(volume, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
-  osc.connect(gain).connect(speaker);
-  osc.start(t);
-  osc.stop(t + seconds);
-}
-let staticNoise = null;
-function hiss(seconds, pitch, volume) {
-  if (!audio || muted) return;
-  if (!staticNoise) {
-    staticNoise = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
-    const data = staticNoise.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-  }
-  const t = audio.currentTime, src = audio.createBufferSource(), filter = audio.createBiquadFilter(), gain = audio.createGain();
-  src.buffer = staticNoise;
-  filter.type = "bandpass";
-  filter.frequency.value = pitch;
-  gain.gain.setValueAtTime(volume, t);
-  gain.gain.exponentialRampToValueAtTime(0.001, t + seconds);
-  src.connect(filter).connect(gain).connect(speaker);
-  src.start(t);
-  src.stop(t + seconds);
-}
-const SOUND = {
-  jump: () => { hiss(0.35, 2600, 0.22); beep(70, 300, 0.18, "sawtooth", 0.05); },
-  land: () => { hiss(0.15, 500, 0.2); beep(90, 45, 0.12, "triangle", 0.12); },
-  gun: () => { hiss(0.04, 1900, 0.12); beep(260, 110, 0.05, "square", 0.03); },
-  missile: () => { hiss(0.6, 1100, 0.3); beep(140, 420, 0.3, "sawtooth", 0.04); },
-  ring: () => { beep(1480, 1480, 0.07, "square", 0.05); beep(1110, 1110, 0.07, "square", 0.05, 0.08); beep(1480, 1480, 0.07, "square", 0.05, 0.16); beep(1110, 1110, 0.07, "square", 0.05, 0.24); },
-  pickup: () => [523, 784, 1047, 1568].forEach((n, i) => beep(n, n, 0.08, "square", 0.045, i * 0.05)),
-  shield: () => { hiss(0.3, 3200, 0.25); beep(1200, 300, 0.3, "triangle", 0.12); },
-  drone: () => beep(1500, 700, 0.04, "square", 0.018),
-  noLock: () => beep(160, 150, 0.1, "square", 0.03),
-  clank: () => beep(420, 260, 0.05, "triangle", 0.09),
-  boom: () => { hiss(0.12, 2200, 0.3); hiss(0.8, 240, 0.6); beep(150, 28, 0.55, "sawtooth", 0.1); beep(70, 30, 0.7, "triangle", 0.18); },
-  hurt: () => beep(300, 60, 0.4, "square", 0.08),
-  rotor: () => beep(75, 50, 0.06, "triangle", 0.1),
-  chainGun: () => { hiss(0.05, 1500, 0.25); beep(190, 90, 0.05, "square", 0.05); },
-  lockOn: () => beep(1250, 1250, 0.07, "square", 0.025),
-  start: () => [262, 330, 392, 523].forEach((n, i) => beep(n, n, 0.1, "square", 0.05, i * 0.09)),
-  over: () => [392, 330, 262, 131].forEach((n, i) => beep(n, n, 0.18, "square", 0.05, i * 0.16)),
-};
-
 // ---------- Game rules ----------
 // The high score lives in this browser only. Some browsers block storage, hence try/catch.
 const BEST_KEY = "pixel-patrol-best-v2";
@@ -138,6 +76,7 @@ const score = () => Math.floor(game.distance / 15) + game.bonus;
 function startGame() {
   hangUp();
   game = newGame("playing");
+  if (music) music.restart();
   SOUND.start();
 }
 
@@ -374,7 +313,7 @@ function takeHit() {
   if (game.hull > 0) return SOUND.hurt();
   hangUp();
   game.radio.queue = [];
-  game.radio.rest = 0.9;
+  game.radio.rest = 3; // let the dirge sink in first
   say("over", 9);
   explode(PLAYER_X + 40, GROUND - game.y - 14, 38, ["tire", "tire", "tire", "plate", "plate", "plate", "gear"]);
   game.mode = "over";
@@ -494,7 +433,6 @@ function update(dt) {
   if (game.freeze > 0) { game.freeze -= dt; return; }
   game.time += dt;
   game.shake = Math.max(0, game.shake - dt);
-  if (speaker) speaker.gain.value = radioTalking() ? 0.4 : 1;
   for (const b of game.bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vy += b.fall * dt; b.life -= dt; }
   game.bits = game.bits.filter((b) => b.life > 0);
 
@@ -884,7 +822,7 @@ function draw() {
       row += 14;
     }
     if (game.shield) text("FORCE FIELD", 10, row, 2, POWERS.shield.color);
-    if (muted) text("MUTED", W - 10, 34, 2, "#ffd166", "right");
+    if (muted || !musicOn) text(muted ? "MUTED" : "MUSIC OFF", W - 10, 34, 2, "#ffd166", "right");
   }
   const flash = Math.floor(game.time * 2.5) % 2 === 0;
   if (game.mode === "title") {
@@ -928,6 +866,10 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyM") { muted = !muted; if (game.radio.call && game.radio.call.clip) game.radio.call.clip.muted = muted; }
   if (e.code === "KeyP") game.mode === "paused" ? resume() : pause();
   if (e.code === "KeyC") hangUp();
+  if (e.code === "KeyN") {
+    musicOn = !musicOn;
+    try { localStorage.setItem("pixel-patrol-music", musicOn ? "on" : "off"); } catch {}
+  }
 });
 addEventListener("keyup", (e) => { if (KEYS[e.code]) held[KEYS[e.code]] = false; });
 
@@ -955,6 +897,7 @@ function loop(now) {
   owed += Math.min(0.1, (now - previous) / 1000);
   previous = now;
   while (owed >= STEP) { update(STEP); owed -= STEP; }
+  mixAudio(radioTalking() && game.mode !== "paused", game.mode === "playing");
   draw();
   requestAnimationFrame(loop);
 }

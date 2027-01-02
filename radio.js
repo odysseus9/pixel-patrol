@@ -136,7 +136,7 @@ function updateRadio(dt) {
   const call = radio.call;
   call.t += dt;
   if (call.t < 0) {
-    if (call.t + RING_TIME > call.rings * 0.5) { call.rings++; SOUND.ring(); }
+    if (!call.rings) { call.rings = 1; SOUND.ring(); }
     return;
   }
   if (!call.clip && clips[call.id]) {
