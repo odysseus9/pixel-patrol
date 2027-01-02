@@ -15,7 +15,8 @@ Drive a lone armored scout vehicle through a burned-out city at sunset. Jump the
 | Missile: air only | Z | Tap the upper right |
 | End a radio call | C | |
 | Pause | P | |
-| Mute | M | |
+| Music on or off | N | |
+| Mute everything | M | |
 
 ## How to survive
 
@@ -38,6 +39,7 @@ Drive a lone armored scout vehicle through a burned-out city at sunset. Jump the
 ## Change it
 
 - `game.js` holds the rules. The `SETTINGS` block at the top controls speed, jump power, health, points, and how often gunships attack.
+- `sound.js` makes the music and effects. The `MIX` block at the top sets how loud each one is.
 - `radio.js` holds the radio calls and portraits. The voice recordings are in `audio`.
 - `art.js` draws all the pictures.
 - `index.html` and `style.css` are the page around the game.
